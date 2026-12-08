@@ -19,7 +19,9 @@
 #define RALINK_FE_TX_STOP_RESERVE	16
 #define RALINK_FE_TX_WAKE_THRESH	16
 
-#define RALINK_MAX_DSA_PORTS		8
+#define RALINK_MAX_PORTS             8
+#define RALINK_MAX_TX_RINGS         4
+#define RALINK_MAX_TX_QUEUES         8
 #define RALINK_FE_VLAN_SLOTS		16
 
 /* Power-of-2 masks */
@@ -149,6 +151,11 @@ static const u32 rx_rst[] = {
 
 #define GDM_SHPR_EN		BIT(24)
 
+#define FE_COS_MAP        0x00d8
+#define FE_COS_PORT_PRI_EN    BIT(31)
+#define FE_COS_EXT_SW_EN    BIT(30)
+#define FE_COS_PORT_QUEUE(p, q)    ((u32)(q) << (16 + (p) * 2))
+
 /* CDM_CSG_CFG */
 #define CDM_CSG_CFG_INS_VLAN_MASK	GENMASK(31, 16)
 #define CDM_CSG_CFG_SP_RING_MASK	GENMASK(15, 8)
@@ -157,29 +164,6 @@ static const u32 rx_rst[] = {
 #define CDM_ICS_GEN_EN			BIT(2)
 #define CDM_UCS_GEN_EN			BIT(1)
 #define CDM_TCS_GEN_EN			BIT(0)
-
-/* RT2880/RT3883 FE MDIO / GE1 */
-#define FE_MDIO_ACCESS			0x0000
-#define FE_MDIO_CFG			0x0004
-
-#define FE_MDIO_CMD_TRG			BIT(31)
-#define FE_MDIO_WRITE			BIT(30)
-#define FE_MDIO_PHY_ADDR		GENMASK(28, 24)
-#define FE_MDIO_REG_ADDR		GENMASK(20, 16)
-#define FE_MDIO_DATA			GENMASK(15, 0)
-
-#define FE_MDIO_CFG_GP1_AUTO_POLL	BIT(29)
-#define FE_MDIO_CFG_GP1_FRC_EN		BIT(15)
-#define FE_MDIO_CFG_GP1_SPEED		GENMASK(14, 13)
-#define FE_MDIO_CFG_GP1_DUPLEX		BIT(12)
-#define FE_MDIO_CFG_GP1_FC_TX		BIT(11)
-#define FE_MDIO_CFG_GP1_FC_RX		BIT(10)
-
-#define FE_MDIO_CFG_GP1_SPEED_10	0
-#define FE_MDIO_CFG_GP1_SPEED_100	1
-#define FE_MDIO_CFG_GP1_SPEED_1000	2
-
-#define RALINK_FE_MDIO_TIMEOUT_US	1000
 
 /* ---- descriptors ---- */
 struct ralink_fe_tx_desc {
@@ -338,6 +322,8 @@ struct ra_ppe_match_data {
 	const char *name;
 };
 
+struct ralink_fe_priv;
+
 struct ralink_fe_soc_data {
 	const char			*name;
 	const struct ralink_fe_reg_map	*reg_map;
@@ -350,6 +336,9 @@ struct ralink_fe_soc_data {
 	const struct ralink_gdma_regs *gdma1_regs;
 	const struct ralink_gdma_regs *gdma2_regs;
 	const struct ralink_sdm_regs *sdm_regs;
+
+    int (*init)(struct ralink_fe_priv *priv);
+    u8          num_gmacs;
 
 	u8			txqs;
 	u8			rxqs;
@@ -390,6 +379,7 @@ struct ralink_fe_tx_ring {
 
 	u32				cpu_idx;
 	u32				clean_idx;
+	spinlock_t			lock;
 
 	struct ralink_fe_tx_stats	tstats;
 
@@ -440,17 +430,44 @@ struct ralink_fe_dim_state {
 	u32 dly_int_cfg;
 };
 
+struct ralink_tx_completed {
+    u32 packets;
+    u32 bytes;
+};
+
+struct ralink_port {
+    struct ralink_fe_priv *fe;
+    struct net_device *ndev;
+    struct device_node *np;
+
+    struct phylink *phylink;
+    struct phylink_config phylink_config;
+    const struct phylink_mac_ops *mac_ops;
+    phy_interface_t interface;
+
+    bool active;
+    u32 tx_info;
+    u8 id;
+    u8 sp;
+
+    /* Queue configuration, statistics, etc. */
+};
+
 struct ralink_fe_priv {
 	void __iomem			*base;
 	void __iomem			*int_status;
 	void __iomem			*int_enable;
 
 	struct device			*dev;
-	struct net_device		*ndev;
+    struct net_device       *dummy_ndev;
+    struct ralink_port *ports[RALINK_MAX_PORTS];
+    unsigned int users;
+
 	struct ra_ppe			*ppe;
 	u8				ppe_reason_unbind_rate;
 	u8				ppe_reason_keepalive;
-	bool				rx4_v2;
+
+    bool				rx4_v2;
 	bool				rx4_sp_valid;
 	u8				*vlan_idx;
 	u8				vlan_next_idx;
@@ -480,11 +497,20 @@ struct ralink_fe_priv {
 	struct ralink_fe_rx_ring	rx_ring[RALINK_FE_MAX_RXQ];
 	struct napi_struct		tx_napi_all;
 	struct napi_struct		rx_napi_all;
-	struct metadata_dst		*dsa_meta[RALINK_MAX_DSA_PORTS];
 
+	struct ralink_tx_completed
+			tx_completed[RALINK_MAX_PORTS][RALINK_MAX_TX_QUEUES];
 	struct ralink_fe_dim_state	dim;
-
+	struct ralink_port *rx_ports[RALINK_MAX_PORTS];
 	u32				msg_enable;
 };
+
+
+u32 ralink_fe_r32(struct ralink_fe_priv *priv, u32 reg);
+void ralink_fe_w32(struct ralink_fe_priv *priv, u32 reg, u32 val);
+
+struct net_device *
+ralink_fe_alloc_port(struct ralink_fe_priv *priv,
+             struct device_node *np, u32 id);
 
 #endif /* __RALINK_FE_H */

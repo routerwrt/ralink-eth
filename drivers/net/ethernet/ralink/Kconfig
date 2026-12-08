@@ -10,7 +10,6 @@ if NET_VENDOR_RALINK
 
 config NET_RALINK
 	tristate "Ralink SoC Frame Engine"
-	depends on NET_DSA || !NET_DSA
 	select PAGE_POOL
 	select PHYLINK
 	select DIMLIB

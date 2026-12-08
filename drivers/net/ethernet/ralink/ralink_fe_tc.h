@@ -7,12 +7,16 @@
 struct ralink_fe_priv;
 struct net_device;
 
+struct flow_block_offload;
+
 #if IS_ENABLED(CONFIG_RALINK_FE_PPE_V1)
 int ralink_fe_tc_setup_block(struct ra_ppe *ppe, struct net_device *dev,
 			    struct flow_block_offload *f);
 #else
-int ralink_fe_tc_setup_block(struct ra_ppe *ppe, struct net_device *dev,
-			    struct flow_block_offload *f)
+static inline int
+ralink_fe_tc_setup_block(struct ra_ppe *ppe,
+			 struct net_device *dev,
+			 struct flow_block_offload *f)
 {
 	return -EOPNOTSUPP;
 }

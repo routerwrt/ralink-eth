@@ -1,6 +1,6 @@
 obj-$(CONFIG_NET_RALINK) += ralink-fe.o
 
-ralink-fe-y := ralink_fe.o
+ralink-fe-y := ralink_fe.o ralink_gmac.o
 
 ralink-fe-$(CONFIG_RALINK_FE_PPE) += ra_ppe.o
 ralink-fe-$(CONFIG_RALINK_FE_PPE) += ra_ppe_offload.o

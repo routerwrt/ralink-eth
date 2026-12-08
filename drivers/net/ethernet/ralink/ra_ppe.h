@@ -101,8 +101,19 @@ int ra_ppe_start(struct ra_ppe *ppe);
 void ra_ppe_stop(struct ra_ppe *ppe);
 void ra_ppe_deinit(struct ra_ppe *ppe);
 
+#if IS_ENABLED(CONFIG_RALINK_FE_PPE)
 int ra_ppe_setup_tc(struct ra_ppe *ppe, struct net_device *dev,
 		    void *type_data);
+
+#else
+static inline int
+ra_ppe_setup_tc(struct ra_ppe *ppe, struct net_device *dev,
+		void *type_data)
+{
+	return -EOPNOTSUPP;
+}
+#endif
+
 
 bool ra_ppe_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive);
 
