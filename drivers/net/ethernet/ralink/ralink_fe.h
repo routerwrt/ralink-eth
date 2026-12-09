@@ -323,6 +323,7 @@ struct ra_ppe_match_data {
 };
 
 struct ralink_fe_priv;
+struct ralink_gsw;
 
 struct ralink_fe_soc_data {
     const char            *name;
@@ -465,6 +466,7 @@ struct ralink_fe_priv {
     struct ralink_port         *ports[RALINK_MAX_PORTS];
     unsigned int users;
 
+    struct ralink_gsw       *gsw;
     struct ra_ppe            *ppe;
     u8                ppe_reason_unbind_rate;
     u8                ppe_reason_keepalive;

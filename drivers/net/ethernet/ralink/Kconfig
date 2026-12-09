@@ -17,6 +17,11 @@ config NET_RALINK
 	  This driver supports the frame engine in the Ralink RT2880,
 	  RT305x / RT3883 / RT5350 and Mediatek MT7620 and MT76x8 SoC family.
 
+config RALINK_FE_GSW
+	bool "Ralink MT7620 GSW support"
+	depends on SOC_MT7620
+	default y
+
 config RALINK_FE_PPE
 	bool "Ralink PPE hardware offload"
 	depends on NET_RALINK

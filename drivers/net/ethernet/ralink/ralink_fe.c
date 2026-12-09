@@ -23,6 +23,7 @@
 
 #include "ralink_fe.h"
 #include "ralink_gmac.h"
+#include "ralink_gsw.h"
 #include "ralink_fe_tc.h"
 #include "ra_ppe.h"
 
@@ -995,6 +996,7 @@ static void ralink_port_uninit(struct net_device *ndev)
     struct ralink_port *port = netdev_priv(ndev);
     struct ralink_fe_priv *priv = port->fe;
 
+    priv->rx_ports[port->sp] = NULL;
     priv->ports[port->id] = NULL;
 
     ralink_port_phylink_cleanup(port);
@@ -2077,9 +2079,7 @@ ralink_fe_ppe_init(struct ralink_fe_priv *priv,
     if (err)
         return err;
 
-    priv->ndev->hw_features |= NETIF_F_HW_TC;
-    priv->ndev->features |= NETIF_F_HW_TC;
-    priv->ndev->vlan_features |= NETIF_F_HW_TC;
+    /* Per-port HW_TC advertisement belongs to frontend registration. */
     /*
      * Cache the CPU reason values used in the RX hot path rather than
      * following priv->ppe->ops for every packet.
@@ -2246,7 +2246,7 @@ static int ralink_fe_probe(struct platform_device *pdev)
     int err, q;
 
     soc = of_device_get_match_data(dev);
-    if (!soc)
+    if (!soc || !soc->init)
         return dev_err_probe(dev, -EINVAL,
                      "missing match data\n");
 
@@ -2616,6 +2616,7 @@ static const struct ralink_fe_soc_data rt5350_data = {
 
 static const struct ralink_fe_soc_data mt7620_data = {
     .name = "mt7620",
+    .init = ralink_gsw_init,
     .reg_map = &pdma_v2_regs,
     .pdma_bt_size = PDMA_BT_SIZE_16WORDS,
 

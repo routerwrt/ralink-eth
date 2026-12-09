@@ -11,7 +11,10 @@
 #include <linux/phy.h>
 #include <linux/regmap.h>
 #include <linux/reset.h>
-#include <net/dsa.h>
+#include <linux/if_ether.h>
+#include <linux/errno.h>
+
+struct ralink_fe_priv;
 
 #define RALINK_GSW_NUM_PORTS		8
 #define RALINK_GSW_CPU_PORT		6
@@ -164,6 +167,115 @@
 #define RALINK_GPIOMODE_MDIO		BIT(7)
 #endif
 
+#define RALINK_GSW_PCR(p)		(RALINK_GSW_PORT_BASE(p) + 0x0004)
+#define RALINK_GSW_PVC(p)		(RALINK_GSW_PORT_BASE(p) + 0x0010)
+
+/* VLAN/ACL indirect table engine */
+#define RALINK_GSW_VTCR			0x0090
+#define RALINK_GSW_VAWD1		0x0094
+#define RALINK_GSW_VAWD2		0x0098
+
+#define RALINK_VTCR_BUSY		BIT(31)
+#define RALINK_VTCR_FUNC		GENMASK(15, 12)
+#define RALINK_VTCR_INDEX		GENMASK(11, 0)
+
+/* VAWD1 - VLAN entry */
+#define RALINK_VAWD1_PORT_STAG		BIT(31)
+#define RALINK_VAWD1_IVL_MAC		BIT(30)
+#define RALINK_VAWD1_EG_CON		BIT(29)
+#define RALINK_VAWD1_VTAG_EN		BIT(28)
+#define RALINK_VAWD1_COPY_PRI		BIT(27)
+#define RALINK_VAWD1_USER_PRI		GENMASK(26, 24)
+#define RALINK_VAWD1_PORT_MEM		GENMASK(23, 16)
+#define RALINK_VAWD1_STAG1		GENMASK(15, 12)
+#define RALINK_VAWD1_FID		GENMASK(3, 1)
+#define RALINK_VAWD1_VALID		BIT(0)
+
+/* VAWD2 - 2 bits of egress control per port */
+#define RALINK_VLAN_EGRESS_UNTAG	0
+#define RALINK_VLAN_EGRESS_SWAP		1
+#define RALINK_VLAN_EGRESS_TAG		2
+#define RALINK_VLAN_EGRESS_STACK	3
+
+#define RALINK_VAWD2_EGRESS(p, mode)	((u32)(mode) << ((p) * 2))
+
+/* PPBV1 */
+#define RALINK_GSW_PPBV1(p)		(RALINK_GSW_PORT_BASE(p) + 0x14)
+#define RALINK_PPBV1_PVID		GENMASK(11, 0)
+
+/* PVC */
+#define RALINK_PVC_FORCE_PVID		BIT(14)
+#define RALINK_PVC_EG_TAG		GENMASK(10, 8)
+#define RALINK_PVC_VLAN_ATTR		GENMASK(7, 6)
+#define RALINK_PVC_PORT_SPEC_TAG	BIT(5)
+#define RALINK_PVC_ACCEPT_FRAME		GENMASK(1, 0)
+
+#define RALINK_PVC_EG_TAG_DISABLED	0
+#define RALINK_PVC_EG_TAG_CONSISTENT	1
+#define RALINK_PVC_EG_TAG_UNTAGGED	4
+#define RALINK_PVC_EG_TAG_SWAP		5
+#define RALINK_PVC_EG_TAG_TAGGED	6
+#define RALINK_PVC_EG_TAG_STACK		7
+
+#define RALINK_PVC_VLAN_ATTR_USER		0
+#define RALINK_PVC_VLAN_ATTR_STACK		1
+#define RALINK_PVC_VLAN_ATTR_TRANSLATION	2
+#define RALINK_PVC_VLAN_ATTR_TRANSPARENT	3
+
+#define RALINK_PVC_ACCEPT_ALL		0
+#define RALINK_PVC_ACCEPT_TAGGED	1
+#define RALINK_PVC_ACCEPT_UNTAGGED	2
+
+/* PCR PORT_VLAN */
+#define RALINK_PCR_EG_TAG		GENMASK(29, 28)
+#define RALINK_PCR_PORT_MATRIX		GENMASK(23, 16)
+#define RALINK_PCR_PORT_VLAN		GENMASK(1, 0)
+
+#define RALINK_PCR_EG_UNTAGGED		0
+#define RALINK_PCR_EG_SWAP		1
+#define RALINK_PCR_EG_TAGGED		2
+#define RALINK_PCR_EG_STACK		3
+
+#define RALINK_PORT_MATRIX_MODE		0
+#define RALINK_PORT_FALLBACK_MODE	1
+#define RALINK_PORT_CHECK_MODE		2
+#define RALINK_PORT_SECURITY_MODE	3
+
+/* VLAN table access */
+#define RALINK_TABLE_VLAN_READ		0x0
+#define RALINK_TABLE_VLAN_WRITE		0x1
+#define RALINK_TABLE_VLAN_INVALID	0x2
+#define RALINK_TABLE_VLAN_VALID		0x3
+
+enum RALINK_gsw_table_cmd {
+	RALINK_GSW_TBL_VLAN_READ	= 0x0,
+	RALINK_GSW_TBL_VLAN_WRITE	= 0x1,
+	RALINK_GSW_TBL_VLAN_INVALID	= 0x2,
+	RALINK_GSW_TBL_VLAN_VALID	= 0x3,
+
+	RALINK_GSW_TBL_ACL_READ		= 0x4,
+	RALINK_GSW_TBL_ACL_WRITE	= 0x5,
+	RALINK_GSW_TBL_ACL_INVALID	= 0x6,
+	RALINK_GSW_TBL_ACL_VALID	= 0x7,
+
+	RALINK_GSW_TBL_ACL_MASK_READ	= 0x8,
+	RALINK_GSW_TBL_ACL_MASK_WRITE	= 0x9,
+	RALINK_GSW_TBL_ACL_CTRL_READ	= 0xa,
+	RALINK_GSW_TBL_ACL_CTRL_WRITE	= 0xb,
+	RALINK_GSW_TBL_RATE_READ	= 0xc,
+	RALINK_GSW_TBL_RATE_WRITE	= 0xd,
+	RALINK_GSW_TBL_TRTCM_READ	= 0xe,
+	RALINK_GSW_TBL_TRTCM_WRITE	= 0xf,
+};
+
+#define RALINK_GSW_VTIM1		0x0100
+
+#define RALINK_GSW_VTIM(slot) \
+	(RALINK_GSW_VTIM1 + (((slot) >> 1) * sizeof(u32)))
+
+#define RALINK_VTIM_VID			GENMASK(11, 0)
+
+
 enum ralink_gsw_port_role {
 	RALINK_GSW_PORT_UNUSED,
 	RALINK_GSW_PORT_EPHY,
@@ -171,26 +283,11 @@ enum ralink_gsw_port_role {
 	RALINK_GSW_PORT_PPE,
 	RALINK_GSW_PORT_EXT_MAC,
 	RALINK_GSW_PORT_EXT_PHY,
-	RALINK_GSW_PORT_DSA_LINK,
 };
 
 struct ralink_gsw_port {
 	enum ralink_gsw_port_role	role;
 	phy_interface_t			interface;
-	u16 pvid;
-	u8 fid;
-	bool vlan_filtering;
-};
-
-struct ralink_gsw_vlan {
-	u16 vid;
-	u8 members;
-	u8 untagged;
-	u8 fid;
-};
-
-struct ralink_gsw_soc_data {
-	const char			*name;
 };
 
 struct ralink_gsw {
@@ -202,25 +299,17 @@ struct ralink_gsw {
 	struct reset_control		*rst_gsw;
 	struct reset_control		*rst_ephy;
 
-	const struct ralink_gsw_soc_data *soc;
+	struct device_node		*np;
 
 	struct mutex			reg_mutex;
 	struct mutex			mdio_lock;
-	struct mutex			table_mutex;
 
-	struct dsa_switch		*ds;
 	struct ralink_gsw_port		ports[RALINK_GSW_NUM_PORTS];
 
 	u8				user_port_mask;
 	u8				ephy_base;
 	u8				cpu_port;
 	u8				ppe_port;
-
-	DECLARE_BITMAP(vlan_slots, RALINK_GSW_NUM_VLANS);
-	DECLARE_BITMAP(cpu_untagged, VLAN_N_VID);
-	struct ralink_gsw_vlan		vlans[RALINK_GSW_NUM_VLANS];
-
-	bool				ppe_enabled;
 };
 
 static inline u32 ralink_gsw_r32(struct ralink_gsw *gsw, u32 reg)
@@ -235,12 +324,13 @@ static inline void ralink_gsw_w32(struct ralink_gsw *gsw, u32 reg, u32 val)
 
 void ralink_gsw_rmw(struct ralink_gsw *gsw, u32 reg, u32 mask, u32 set);
 
-#if IS_ENABLED(CONFIG_NET_DSA)
-int ralink_gsw_dsa_register(struct ralink_gsw *gsw);
-void ralink_gsw_dsa_unregister(struct ralink_gsw *gsw);
+#if IS_ENABLED(CONFIG_RALINK_FE_GSW)
+int ralink_gsw_init(struct ralink_fe_priv *priv);
 #else
-static inline int ralink_gsw_dsa_register(struct ralink_gsw *gsw) { return 0; }
-static inline void ralink_gsw_dsa_unregister(struct ralink_gsw *gsw) {}
+static inline int ralink_gsw_init(struct ralink_fe_priv *priv)
+{
+	return -ENODEV;
+}
 #endif
 
 #endif /* _RALINK_GSW_H_ */
