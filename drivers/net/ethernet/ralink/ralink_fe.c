@@ -1907,11 +1907,31 @@ static void ralink_fe_get_ethtool_stats(struct net_device *ndev,
 	}
 }
 
+static void
+ralink_fe_get_pauseparam(struct net_device *ndev,
+			 struct ethtool_pauseparam *pause)
+{
+	struct ralink_port *port = netdev_priv(ndev);
+
+	phylink_ethtool_get_pauseparam(port->phylink, pause);
+}
+
+static int
+ralink_fe_set_pauseparam(struct net_device *ndev,
+			 struct ethtool_pauseparam *pause)
+{
+	struct ralink_port *port = netdev_priv(ndev);
+
+	return phylink_ethtool_set_pauseparam(port->phylink, pause);
+}
+
 static const struct ethtool_ops ralink_fe_ethtool_ops = {
 	.get_drvinfo		= ralink_fe_get_drvinfo,
 	.get_msglevel		= ralink_fe_get_msglevel,
 	.set_msglevel		= ralink_fe_set_msglevel,
 	.get_link		= ethtool_op_get_link,
+	.get_pauseparam		= ralink_fe_get_pauseparam,
+	.set_pauseparam		= ralink_fe_set_pauseparam,
 	.get_ringparam		= ralink_fe_get_ringparam,
 	.get_sset_count		= ralink_fe_get_sset_count,
 	.get_strings		= ralink_fe_get_strings,
