@@ -451,6 +451,9 @@ struct ralink_port {
 
 	bool active;
 	u32 tx_info;
+#if IS_ENABLED(CONFIG_RALINK_GSW_SWITCHDEV)
+	bool offload_fwd_mark;
+#endif
 	u8 id;
 	u8 sp;
 

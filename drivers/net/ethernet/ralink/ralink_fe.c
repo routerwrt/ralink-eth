@@ -1230,6 +1230,28 @@ static int ralink_fe_setup_tc(struct net_device *dev,
 	}
 }
 
+#if IS_ENABLED(CONFIG_RALINK_GSW_SWITCHDEV)
+static int ralink_fe_get_port_parent_id(struct net_device *ndev,
+					struct netdev_phys_item_id *ppid)
+{
+	struct ralink_port *port = netdev_priv(ndev);
+	struct ralink_fe_priv *priv = port->fe;
+	const char *name = dev_name(priv->dev);
+	size_t len = strlen(name);
+
+	if (!priv->gsw || !(priv->gsw->user_port_mask & BIT(port->id)))
+		return -EOPNOTSUPP;
+
+	if (len > sizeof(ppid->id))
+		return -EOVERFLOW;
+
+	memcpy(ppid->id, name, len);
+	ppid->id_len = len;
+
+	return 0;
+}
+#endif
+
 static const struct net_device_ops ralink_fe_netdev_ops = {
 	.ndo_init		= ralink_port_init,
 	.ndo_uninit		= ralink_port_uninit,
@@ -1240,6 +1262,9 @@ static const struct net_device_ops ralink_fe_netdev_ops = {
 	.ndo_validate_addr	= eth_validate_addr,
 	.ndo_get_stats64	= ralink_fe_get_stats64,
 	.ndo_setup_tc		= ralink_fe_setup_tc,
+#if IS_ENABLED(CONFIG_RALINK_GSW_SWITCHDEV)
+	.ndo_get_port_parent_id	= ralink_fe_get_port_parent_id,
+#endif
 };
 
 static inline int
@@ -1319,7 +1344,9 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q)
 		skb_checksum_none_assert(skb);
 
 	skb->protocol = eth_type_trans(skb, port->ndev);
-
+#if IS_ENABLED(CONFIG_RALINK_GSW_SWITCHDEV)
+	skb->offload_fwd_mark = READ_ONCE(port->offload_fwd_mark);
+#endif
 	napi_gro_receive(&priv->rx_napi_all, skb);
 
 	ret = len;
