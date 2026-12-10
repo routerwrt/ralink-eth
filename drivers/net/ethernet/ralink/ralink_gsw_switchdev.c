@@ -99,6 +99,21 @@ static void ralink_gsw_update_port_matrices(struct ralink_gsw_switchdev *swdev)
 	ralink_gsw_port_set_matrix(gsw, gsw->cpu_port, gsw->user_port_mask);
 }
 
+static void ralink_gsw_port_set_learning(struct ralink_gsw *gsw,
+					 int port, bool enable)
+{
+	u32 psc;
+
+	ralink_gsw_rmw(gsw, RALINK_GSW_PSC(port),
+		       RALINK_PSC_SA_DIS,
+		       enable ? 0 : RALINK_PSC_SA_DIS);
+
+	psc = ralink_gsw_r32(gsw, RALINK_GSW_PSC(port));
+
+	dev_dbg(gsw->dev, "GSW P%d learning %s, PSC=%#010x\n",
+		 port, enable ? "on" : "off", psc);
+}
+
 static void ralink_gsw_port_stp_state_set(struct ralink_gsw *gsw,
 					  int port, u8 state)
 {
@@ -155,9 +170,12 @@ static int ralink_gsw_bridge_join(struct ralink_gsw_switchdev *swdev,
 	if (err)
 		return err;
 
-	/* Leave SA learning disabled until FDB handling is implemented. */
 	p->bridge = bridge;
 	p->stp_state = br_port_get_stp_state(port->ndev);
+
+	ralink_gsw_port_set_learning(gsw, port->id,
+				     br_port_flag_is_set(port->ndev, BR_LEARNING));
+
 	ralink_gsw_port_stp_state_set(gsw, port->id, p->stp_state);
 	ralink_gsw_update_port_matrices(swdev);
 
@@ -178,6 +196,7 @@ static void ralink_gsw_bridge_leave(struct ralink_gsw_switchdev *swdev,
 	netdev_dbg(port->ndev, "GSW bridge leave %s\n", p->bridge->name);
 
 	/* Stop autonomous forwarding before removing the hardware domain. */
+	ralink_gsw_port_set_learning(gsw, port->id, false);
 	p->bridge = NULL;
 	ralink_gsw_update_port_matrices(swdev);
 
@@ -256,8 +275,7 @@ static int ralink_gsw_switchdev_blocking_event(struct notifier_block *nb,
 		}
 	}
 
-	if (info->attr->id != SWITCHDEV_ATTR_ID_PORT_STP_STATE ||
-	    !ralink_gsw_port_dev_check(swdev->fe, ndev))
+	if (!ralink_gsw_port_dev_check(swdev->fe, ndev))
 		return NOTIFY_DONE;
 
 	port = netdev_priv(ndev);
@@ -265,12 +283,32 @@ static int ralink_gsw_switchdev_blocking_event(struct notifier_block *nb,
 	if (!p->bridge)
 		return NOTIFY_DONE;
 
-	p->stp_state = info->attr->u.stp_state;
-	ralink_gsw_port_stp_state_set(swdev->fe->gsw, port->id, p->stp_state);
-	ralink_gsw_update_port_matrices(swdev);
-	info->handled = true;
+	switch (info->attr->id) {
+	case SWITCHDEV_ATTR_ID_PORT_STP_STATE:
+		p->stp_state = info->attr->u.stp_state;
 
-	netdev_dbg(ndev, "GSW STP state %u\n", p->stp_state);
+		ralink_gsw_port_stp_state_set(swdev->fe->gsw,
+					      port->id, p->stp_state);
+		ralink_gsw_update_port_matrices(swdev);
+
+		netdev_dbg(ndev, "GSW STP state %u\n", p->stp_state);
+		break;
+	case SWITCHDEV_ATTR_ID_PORT_PRE_BRIDGE_FLAGS:
+		if (info->attr->u.brport_flags.mask & ~BR_LEARNING)
+			return notifier_from_errno(-EINVAL);
+		break;
+	case SWITCHDEV_ATTR_ID_PORT_BRIDGE_FLAGS:
+		if (info->attr->u.brport_flags.mask & BR_LEARNING)
+			ralink_gsw_port_set_learning(swdev->fe->gsw,
+					port->id,
+					info->attr->u.brport_flags.val &
+					BR_LEARNING);
+		break;
+	default:
+		return NOTIFY_DONE;
+	}
+
+	info->handled = true;
 
 	return NOTIFY_OK;
 }

@@ -589,7 +589,7 @@ static void ralink_gsw_setup_standalone(struct ralink_gsw *gsw)
 			       RALINK_PCR_PORT_VLAN,
 			       FIELD_PREP(RALINK_PCR_PORT_MATRIX, matrix) |
 			       FIELD_PREP(RALINK_PCR_PORT_VLAN,
-					  RALINK_PORT_MATRIX_MODE));
+				RALINK_PORT_FALLBACK_MODE));
 
 		ralink_gsw_rmw(gsw, RALINK_GSW_PVC(port),
 			       RALINK_PVC_FORCE_PVID | RALINK_PVC_VLAN_ATTR |
