@@ -612,6 +612,42 @@ static void ralink_gsw_setup_standalone(struct ralink_gsw *gsw)
 	ralink_gsw_port_force_link(gsw, gsw->cpu_port, SPEED_1000, true);
 }
 
+static void ralink_gsw_setup_control_frames(struct ralink_gsw *gsw)
+{
+	u32 mask_lo, mask_hi;
+	u32 val_lo, val_hi;
+
+	mask_lo = RALINK_RMC_PORT_FW_LO |
+		  RALINK_RMC_EG_TAG_LO;
+
+	mask_hi = RALINK_RMC_PORT_FW_HI |
+		  RALINK_RMC_EG_TAG_HI;
+
+	val_lo = FIELD_PREP(RALINK_RMC_PORT_FW_LO,
+			    RALINK_RMC_FW_CPU_ONLY) |
+		 FIELD_PREP(RALINK_RMC_EG_TAG_LO,
+			    RALINK_RMC_TAG_CONSISTENT);
+
+	val_hi = FIELD_PREP(RALINK_RMC_PORT_FW_HI,
+			    RALINK_RMC_FW_CPU_ONLY) |
+		 FIELD_PREP(RALINK_RMC_EG_TAG_HI,
+			    RALINK_RMC_TAG_CONSISTENT);
+
+	/* BPDU and PAE */
+	ralink_gsw_rmw(gsw, RALINK_GSW_BPC,
+		       mask_lo | mask_hi,
+		       val_lo | val_hi);
+
+	/* LACP / OAM */
+	ralink_gsw_rmw(gsw, RALINK_GSW_RGAC1,
+		       mask_hi, val_hi);
+
+	/* REV_03 and LLDP */
+	ralink_gsw_rmw(gsw, RALINK_GSW_RGAC2,
+		       mask_lo | mask_hi,
+		       val_lo | val_hi);
+}
+
 static int ralink_gsw_hw_init(struct ralink_gsw *gsw)
 {
 	int ret;
@@ -632,9 +668,13 @@ static int ralink_gsw_hw_init(struct ralink_gsw *gsw)
 	if (ret)
 		return ret;
 
+	/* setup special handling to control frames */
+	ralink_gsw_setup_control_frames(gsw);
+
 	/* Quiesce and isolate all MACs before restarting the PHYs. */
 	ralink_gsw_setup_standalone(gsw);
 	ralink_gsw_setup_ephy_visibility(gsw);
+
 	return 0;
 }
 

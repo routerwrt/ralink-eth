@@ -42,6 +42,19 @@ struct ralink_fe_priv;
 #define RALINK_MFC_CPU_EN		BIT(7)
 #define RALINK_MFC_CPU_PORT		GENMASK(6, 4)
 
+#define RALINK_GSW_BPC			0x0024
+#define RALINK_GSW_RGAC1		0x0028
+#define RALINK_GSW_RGAC2		0x002c
+
+#define RALINK_RMC_PORT_FW_LO		GENMASK(2, 0)
+#define RALINK_RMC_EG_TAG_LO		GENMASK(8, 6)
+
+#define RALINK_RMC_PORT_FW_HI		GENMASK(18, 16)
+#define RALINK_RMC_EG_TAG_HI	GENMASK(24, 22)
+
+#define RALINK_RMC_FW_CPU_ONLY		6
+#define RALINK_RMC_TAG_CONSISTENT	1
+
 /* Per-port registers */
 #define RALINK_GSW_PORT_BASE(p)		(0x2000 + ((p) * 0x100))
 #define RALINK_GSW_SSC(p)		(RALINK_GSW_PORT_BASE(p) + 0x0000)
