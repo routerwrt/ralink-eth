@@ -219,7 +219,7 @@ static int ralink_gmac_add_port(struct ralink_fe_priv *priv,
 		return dev_err_probe(priv->dev, ret,
 					 "invalid GMAC%u phy-mode\n", id);
 
-		ndev = ralink_fe_alloc_port(priv, np, id, 1);
+	ndev = ralink_fe_alloc_port(priv, np, id, 1);
 	if (IS_ERR(ndev))
 		return PTR_ERR(ndev);
 

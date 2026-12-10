@@ -363,12 +363,13 @@ struct ralink_fe_soc_data {
 };
 
 struct ralink_fe_tx_stats {
-	struct u64_stats_sync        syncp;
-	u64                packets;
-	u64                bytes;
-	u64                errors;
-	u64                dropped;
-	u32                ring_full;
+	struct u64_stats_sync	syncp;
+	u64			packets;
+	u64			bytes;
+	u64			errors;
+	u64			dropped;
+	u32			ring_full;
+	u32			kick;
 };
 
 struct ralink_fe_tx_ring {

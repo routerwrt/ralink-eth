@@ -865,8 +865,10 @@ drop:
 	if (skb)
 		dev_kfree_skb_any(skb);
 out:
-	if (kick)
+	if (kick) {
 		writel(ring->cpu_idx, ring->cpu_idx_reg);
+		ring->tstats.kick++;
+	}
 
 	spin_unlock(&ring->lock);
 	return ret;
@@ -1746,7 +1748,7 @@ static int ralink_fe_get_sset_count(struct net_device *ndev, int sset)
 	if (sset != ETH_SS_STATS)
 		return -EOPNOTSUPP;
 
-	return priv->txqs * 5 + priv->rxqs * 4;
+	return priv->txqs * 6 + priv->rxqs * 4;
 }
 
 static void
@@ -1764,6 +1766,7 @@ ralink_fe_get_strings(struct net_device *ndev, u32 sset, u8 *data)
 		ethtool_sprintf(&data, "tx_queue_%u_errors", q);
 		ethtool_sprintf(&data, "tx_queue_%u_dropped", q);
 		ethtool_sprintf(&data, "tx_queue_%u_ring_full", q);
+		ethtool_sprintf(&data, "tx_queue_%u_kick", q);
 	}
 
 	for (q = 0; q < priv->rxqs; q++) {
@@ -1799,6 +1802,7 @@ static void ralink_fe_get_ethtool_stats(struct net_device *ndev,
 		data[i++] = errors;
 		data[i++] = dropped;
 		data[i++] = READ_ONCE(tstats->ring_full);
+		data[i++] = READ_ONCE(tstats->kick);
 	}
 
 	for (q = 0; q < priv->rxqs; q++) {
@@ -1822,14 +1826,14 @@ static void ralink_fe_get_ethtool_stats(struct net_device *ndev,
 }
 
 static const struct ethtool_ops ralink_fe_ethtool_ops = {
-	.get_drvinfo        = ralink_fe_get_drvinfo,
-	.get_msglevel        = ralink_fe_get_msglevel,
-	.set_msglevel        = ralink_fe_set_msglevel,
-	.get_link        = ethtool_op_get_link,
-	.get_ringparam        = ralink_fe_get_ringparam,
-	.get_sset_count        = ralink_fe_get_sset_count,
-	.get_strings        = ralink_fe_get_strings,
-	.get_ethtool_stats    = ralink_fe_get_ethtool_stats,
+	.get_drvinfo		= ralink_fe_get_drvinfo,
+	.get_msglevel		= ralink_fe_get_msglevel,
+	.set_msglevel		= ralink_fe_set_msglevel,
+	.get_link		= ethtool_op_get_link,
+	.get_ringparam		= ralink_fe_get_ringparam,
+	.get_sset_count		= ralink_fe_get_sset_count,
+	.get_strings		= ralink_fe_get_strings,
+	.get_ethtool_stats	= ralink_fe_get_ethtool_stats,
 };
 
 static int ralink_fe_pp_create(struct ralink_fe_priv *priv, int q)
