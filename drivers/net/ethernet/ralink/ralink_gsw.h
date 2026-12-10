@@ -15,6 +15,10 @@
 #include <linux/errno.h>
 
 struct ralink_fe_priv;
+struct ralink_gsw_switchdev;
+struct netlink_callback;
+struct sk_buff;
+struct net_device;
 
 #define RALINK_GSW_NUM_PORTS		8
 #define RALINK_GSW_CPU_PORT		6
@@ -188,6 +192,37 @@ struct ralink_fe_priv;
 
 /* VLAN/ACL indirect table engine */
 #define RALINK_GSW_VTCR			0x0090
+/* Address table (ATC) */
+#define RALINK_GSW_ATA1			0x0074
+#define RALINK_GSW_ATA2			0x0078
+#define RALINK_GSW_ATWD			0x007c
+#define RALINK_GSW_ATC			0x0080
+#define RALINK_GSW_TSRA1		0x0084
+#define RALINK_GSW_TSRA2		0x0088
+#define RALINK_GSW_ATRD			0x008c
+
+#define RALINK_ATA2_IVL			BIT(15)
+#define RALINK_ATA2_FID			GENMASK(14, 12)
+#define RALINK_ATA2_VID			GENMASK(11, 0)
+#define RALINK_ATWD_AGE			GENMASK(31, 24)
+#define RALINK_ATWD_PORT_MAP		GENMASK(11, 4)
+#define RALINK_ATWD_STATUS		GENMASK(3, 2)
+#define RALINK_ATC_BUSY			BIT(15)
+#define RALINK_ATC_SEARCH_END		BIT(14)
+#define RALINK_ATC_SEARCH_HIT		BIT(13)
+#define RALINK_ATC_INVALID		BIT(12)
+#define RALINK_ATC_MATCH		GENMASK(11, 8)
+
+#define RALINK_FDB_READ			0
+#define RALINK_FDB_WRITE		1
+#define RALINK_FDB_FLUSH		2
+#define RALINK_FDB_START		4
+#define RALINK_FDB_NEXT			5
+#define RALINK_FDB_EMPTY		0
+#define RALINK_FDB_STATIC		3
+#define RALINK_FDB_MATCH_DYNAMIC	4
+#define RALINK_FDB_ENTRIES		2048
+
 #define RALINK_GSW_VAWD1		0x0094
 #define RALINK_GSW_VAWD2		0x0098
 
@@ -307,6 +342,7 @@ struct ralink_gsw_port {
 };
 
 struct ralink_gsw {
+	struct ralink_gsw_switchdev	*swdev;
 	struct device			*dev;
 	void __iomem			*base;
 	struct regmap			*sysctl;
@@ -351,7 +387,15 @@ static inline int ralink_gsw_init(struct ralink_fe_priv *priv)
 
 #if IS_ENABLED(CONFIG_RALINK_GSW_SWITCHDEV)
 int ralink_gsw_switchdev_init(struct ralink_fe_priv *priv);
+void ralink_gsw_switchdev_quiesce(struct ralink_fe_priv *priv);
+int ralink_gsw_fdb_dump(struct sk_buff *skb, struct netlink_callback *cb,
+			struct net_device *dev, struct net_device *filter_dev,
+			int *idx);
 #else
+static inline void ralink_gsw_switchdev_quiesce(struct ralink_fe_priv *priv)
+{
+}
+
 static inline int ralink_gsw_switchdev_init(struct ralink_fe_priv *priv)
 {
 	return 0;

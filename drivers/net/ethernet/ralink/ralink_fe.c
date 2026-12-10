@@ -1264,6 +1264,7 @@ static const struct net_device_ops ralink_fe_netdev_ops = {
 	.ndo_setup_tc		= ralink_fe_setup_tc,
 #if IS_ENABLED(CONFIG_RALINK_GSW_SWITCHDEV)
 	.ndo_get_port_parent_id	= ralink_fe_get_port_parent_id,
+	.ndo_fdb_dump		= ralink_gsw_fdb_dump,
 #endif
 };
 
@@ -2249,6 +2250,8 @@ ralink_fe_get_ppe_match(struct ralink_fe_priv *priv,
 static void ralink_fe_unregister_ports(struct ralink_fe_priv *priv)
 {
 	int i;
+
+	ralink_gsw_switchdev_quiesce(priv);
 
 	rtnl_lock();
 
