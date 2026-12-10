@@ -333,4 +333,13 @@ static inline int ralink_gsw_init(struct ralink_fe_priv *priv)
 }
 #endif
 
+#if IS_ENABLED(CONFIG_RALINK_GSW_SWITCHDEV)
+int ralink_gsw_switchdev_init(struct ralink_fe_priv *priv);
+#else
+static inline int ralink_gsw_switchdev_init(struct ralink_fe_priv *priv)
+{
+	return 0;
+}
+#endif
+
 #endif /* _RALINK_GSW_H_ */

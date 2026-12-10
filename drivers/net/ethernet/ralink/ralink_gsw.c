@@ -841,6 +841,10 @@ int ralink_gsw_init(struct ralink_fe_priv *priv)
 		return ret;
 
 	priv->gsw = gsw;
+	ret = ralink_gsw_switchdev_init(priv);
+	if (ret)
+		return ret;
+
 	ret = ralink_gsw_register_ports(priv);
 	if (ret)
 		return ret;

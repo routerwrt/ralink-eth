@@ -24,7 +24,7 @@ config RALINK_FE_GSW
 
 config RALINK_GSW_SWITCHDEV
 	bool "Ralink GSW hardware bridge offload"
-	depends on RALINK_GSW
+	depends on RALINK_FE_GSW
 	depends on BRIDGE
 	select NET_SWITCHDEV
 	help
