@@ -17,6 +17,7 @@
 #include <linux/phylink.h>
 #include <linux/reset.h>
 #include <linux/string.h>
+#include <linux/tcp.h>
 #include <linux/u64_stats_sync.h>
 
 #include <net/page_pool/helpers.h>
@@ -687,7 +688,12 @@ ralink_fe_tx_xmit_sg(struct ralink_port *port,
 	int nr_frags = shinfo->nr_frags;
 	int segs = 1 + nr_frags;
 	int needed_desc = (segs + 1) >> 1;
+	u32 cont_info = txinfo;
 	int i, fidx;
+
+	/* TSO, checksum and VLAN insertion describe the first descriptor. */
+	if (txinfo & TX4_DMA_TSO)
+		cont_info = port->tx_info;
 
 	/*
 	 * PDMA supports scatter-gather TX. Each descriptor carries up to
@@ -755,7 +761,7 @@ ralink_fe_tx_xmit_sg(struct ralink_port *port,
 			if (last)
 				info2[didx_off] |= TX2_DMA_LS0;
 		}
-		d->info4 = txinfo;
+		d->info4 = didx_off ? cont_info : txinfo;
 
 		if (last)
 			last_didx = didx;
@@ -842,6 +848,19 @@ static netdev_tx_t ralink_fe_start_xmit(struct sk_buff *skb,
 			goto drop;
 	}
 
+	if (unlikely(skb_is_gso(skb))) {
+		unsigned int hlen = skb_transport_offset(skb) + sizeof(struct tcphdr);
+
+		/* The MT7620 CDMA takes the TCP MSS from the checksum field. */
+		if (unlikely(!priv->soc->has_tso ||
+			     skb->ip_summed != CHECKSUM_PARTIAL ||
+			     skb_ensure_writable(skb, hlen)))
+			goto drop;
+
+		tcp_hdr(skb)->check = htons(skb_shinfo(skb)->gso_size);
+		txinfo |= TX4_DMA_TSO;
+	}
+
 	needed = DIV_ROUND_UP(1 + skb_shinfo(skb)->nr_frags, 2);
 	if (unlikely(needed > ralink_fe_tx_avail(ring)))
 		goto drop;
@@ -894,7 +913,11 @@ static void ralink_fe_setup_netdev(struct net_device *ndev,
 	if (priv->soc->tx4_port != RA_TX4_NONE)
 		ndev->hw_features |= NETIF_F_HW_VLAN_CTAG_TX;
 
-	/* Advertise TSO only once TX descriptor/MSS setup is implemented. */
+	/* TSO and IPv6 checksum offload are supported from MT7620 ECO 5. */
+	if (priv->soc->has_tso && mt7620_get_eco() >= 5)
+		ndev->hw_features |= NETIF_F_TSO | NETIF_F_TSO6 |
+				     NETIF_F_IPV6_CSUM;
+
 	ndev->features = ndev->hw_features;
 	ndev->vlan_features = ndev->hw_features;
 
@@ -1252,12 +1275,43 @@ static int ralink_fe_get_port_parent_id(struct net_device *ndev,
 }
 #endif
 
+static netdev_features_t
+ralink_fe_features_check(struct sk_buff *skb, struct net_device *ndev,
+			 netdev_features_t features)
+{
+	const unsigned int max_len = FIELD_MAX(TX2_DMA_SDL0_MASK);
+	unsigned int i;
+
+	features = vlan_features_check(skb, features);
+	if (!skb_is_gso(skb) || !(features & (NETIF_F_TSO | NETIF_F_TSO6)))
+		return features;
+
+	/*
+	 * The SG mapper uses one DMA segment per head/frag. Fall back to
+	 * software segmentation for GSO packets that would need splitting
+	 * an individual segment or are not plain TCP GSO.
+	 * Allow room for a possible software-inserted VLAN header.
+	 */
+	if (skb->encapsulation || skb_has_frag_list(skb) ||
+	    skb_headlen(skb) > max_len - VLAN_HLEN ||
+	    skb_headlen(skb) < skb_transport_offset(skb) + sizeof(struct tcphdr) ||
+	    !(skb_shinfo(skb)->gso_type & (SKB_GSO_TCPV4 | SKB_GSO_TCPV6)))
+		return features & ~NETIF_F_GSO_MASK;
+
+	for (i = 0; i < skb_shinfo(skb)->nr_frags; i++)
+		if (skb_frag_size(&skb_shinfo(skb)->frags[i]) > max_len)
+			return features & ~NETIF_F_GSO_MASK;
+
+	return features;
+}
+
 static const struct net_device_ops ralink_fe_netdev_ops = {
 	.ndo_init		= ralink_port_init,
 	.ndo_uninit		= ralink_port_uninit,
 	.ndo_open		= ralink_port_open,
 	.ndo_stop		= ralink_port_stop,
 	.ndo_start_xmit		= ralink_fe_start_xmit,
+	.ndo_features_check	= ralink_fe_features_check,
 	.ndo_set_mac_address	= ralink_fe_set_mac_addr,
 	.ndo_validate_addr	= eth_validate_addr,
 	.ndo_get_stats64	= ralink_fe_get_stats64,

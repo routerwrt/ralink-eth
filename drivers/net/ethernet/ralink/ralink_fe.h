@@ -187,6 +187,7 @@ struct ralink_fe_tx_desc {
 #define TX4_DMA_ICO        BIT(31)
 #define TX4_DMA_UCO        BIT(30)
 #define TX4_DMA_TCO        BIT(29)
+#define TX4_DMA_TSO        BIT(28)
 
 #define TX4_DMA_PN_MASK        GENMASK(26, 24)
 #define TX4_DMA_QN_MASK        GENMASK(18, 16)
