@@ -647,7 +647,7 @@ static int ralink_gsw_add_port(struct ralink_fe_priv *priv,
 	struct ralink_port *port;
 	const char *label;
 
-	ndev = ralink_fe_alloc_port(priv, np, id);
+	ndev = ralink_fe_alloc_port(priv, np, id, 4);
 	if (IS_ERR(ndev))
 		return PTR_ERR(ndev);
 

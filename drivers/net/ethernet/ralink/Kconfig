@@ -22,6 +22,19 @@ config RALINK_FE_GSW
 	depends on SOC_MT7620
 	default y
 
+config RALINK_GSW_SWITCHDEV
+	bool "Ralink GSW hardware bridge offload"
+	depends on RALINK_GSW
+	depends on BRIDGE
+	select NET_SWITCHDEV
+	help
+	  Enable hardware bridge forwarding, FDB management
+	  and VLAN filtering on the integrated GSW switch
+	  through the Linux switchdev framework.
+
+	  Without this option, GSW ports remain available
+	  as independent network interfaces.
+
 config RALINK_FE_PPE
 	bool "Ralink PPE hardware offload"
 	depends on NET_RALINK
