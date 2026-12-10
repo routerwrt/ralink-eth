@@ -614,38 +614,34 @@ static void ralink_gsw_setup_standalone(struct ralink_gsw *gsw)
 
 static void ralink_gsw_setup_control_frames(struct ralink_gsw *gsw)
 {
-	u32 mask_lo, mask_hi;
-	u32 val_lo, val_hi;
+	u32 mask_lo = RALINK_RMC_PORT_FW_LO |
+		      RALINK_RMC_EG_TAG_LO |
+		      RALINK_RMC_BPDU_FR_LO;
+	u32 mask_hi = RALINK_RMC_PORT_FW_HI |
+		      RALINK_RMC_EG_TAG_HI |
+		      RALINK_RMC_BPDU_FR_HI;
+	u32 val_lo = FIELD_PREP(RALINK_RMC_PORT_FW_LO,
+			       RALINK_RMC_FW_CPU_ONLY) |
+		     FIELD_PREP(RALINK_RMC_EG_TAG_LO,
+			       RALINK_RMC_TAG_CONSISTENT) |
+		     RALINK_RMC_BPDU_FR_LO;
+	u32 val_hi = FIELD_PREP(RALINK_RMC_PORT_FW_HI,
+			       RALINK_RMC_FW_CPU_ONLY) |
+		     FIELD_PREP(RALINK_RMC_EG_TAG_HI,
+			       RALINK_RMC_TAG_CONSISTENT) |
+		     RALINK_RMC_BPDU_FR_HI;
 
-	mask_lo = RALINK_RMC_PORT_FW_LO |
-		  RALINK_RMC_EG_TAG_LO;
-
-	mask_hi = RALINK_RMC_PORT_FW_HI |
-		  RALINK_RMC_EG_TAG_HI;
-
-	val_lo = FIELD_PREP(RALINK_RMC_PORT_FW_LO,
-			    RALINK_RMC_FW_CPU_ONLY) |
-		 FIELD_PREP(RALINK_RMC_EG_TAG_LO,
-			    RALINK_RMC_TAG_CONSISTENT);
-
-	val_hi = FIELD_PREP(RALINK_RMC_PORT_FW_HI,
-			    RALINK_RMC_FW_CPU_ONLY) |
-		 FIELD_PREP(RALINK_RMC_EG_TAG_HI,
-			    RALINK_RMC_TAG_CONSISTENT);
-
-	/* BPDU and PAE */
+	/* BPDU and PAE frames. */
 	ralink_gsw_rmw(gsw, RALINK_GSW_BPC,
-		       mask_lo | mask_hi,
-		       val_lo | val_hi);
+		       mask_lo | mask_hi, val_lo | val_hi);
 
-	/* LACP / OAM */
+	/* LACP and OAM frames; leave PAUSE handling unchanged. */
 	ralink_gsw_rmw(gsw, RALINK_GSW_RGAC1,
 		       mask_hi, val_hi);
 
-	/* REV_03 and LLDP */
+	/* Reserved group address 03 and LLDP frames. */
 	ralink_gsw_rmw(gsw, RALINK_GSW_RGAC2,
-		       mask_lo | mask_hi,
-		       val_lo | val_hi);
+		       mask_lo | mask_hi, val_lo | val_hi);
 }
 
 static int ralink_gsw_hw_init(struct ralink_gsw *gsw)
