@@ -370,7 +370,6 @@ struct ralink_fe_tx_stats {
 	u64			errors;
 	u64			dropped;
 	u32			ring_full;
-	u32			kick;
 };
 
 struct ralink_fe_tx_ring {

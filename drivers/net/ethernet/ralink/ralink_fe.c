@@ -873,10 +873,8 @@ drop:
 	if (skb)
 		dev_kfree_skb_any(skb);
 out:
-	if (kick) {
+	if (kick)
 		writel(ring->cpu_idx, ring->cpu_idx_reg);
-		ring->tstats.kick++;
-	}
 
 	spin_unlock(&ring->lock);
 	return ret;

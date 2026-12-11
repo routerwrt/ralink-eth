@@ -48,7 +48,7 @@ static int ralink_fe_get_sset_count(struct net_device *ndev, int sset)
 	if (sset != ETH_SS_STATS)
 		return -EOPNOTSUPP;
 
-	return priv->txqs * 6 + priv->rxqs * 4;
+	return priv->txqs * 5 + priv->rxqs * 4;
 }
 
 static void
@@ -61,19 +61,18 @@ ralink_fe_get_strings(struct net_device *ndev, u32 sset, u8 *data)
 		return;
 
 	for (q = 0; q < priv->txqs; q++) {
-		ethtool_sprintf(&data, "tx_queue_%u_packets", q);
-		ethtool_sprintf(&data, "tx_queue_%u_bytes", q);
-		ethtool_sprintf(&data, "tx_queue_%u_errors", q);
-		ethtool_sprintf(&data, "tx_queue_%u_dropped", q);
-		ethtool_sprintf(&data, "tx_queue_%u_ring_full", q);
-		ethtool_sprintf(&data, "tx_queue_%u_kick", q);
+		ethtool_sprintf(&data, "pdma_tx_queue_%u_packets", q);
+		ethtool_sprintf(&data, "pdma_tx_queue_%u_bytes", q);
+		ethtool_sprintf(&data, "pdma_tx_queue_%u_errors", q);
+		ethtool_sprintf(&data, "pdma_tx_queue_%u_dropped", q);
+		ethtool_sprintf(&data, "pdma_tx_queue_%u_ring_full", q);
 	}
 
 	for (q = 0; q < priv->rxqs; q++) {
-		ethtool_sprintf(&data, "rx_queue_%u_packets", q);
-		ethtool_sprintf(&data, "rx_queue_%u_bytes", q);
-		ethtool_sprintf(&data, "rx_queue_%u_dropped", q);
-		ethtool_sprintf(&data, "rx_queue_%u_refill_fail", q);
+		ethtool_sprintf(&data, "pdma_rx_queue_%u_packets", q);
+		ethtool_sprintf(&data, "pdma_rx_queue_%u_bytes", q);
+		ethtool_sprintf(&data, "pdma_rx_queue_%u_dropped", q);
+		ethtool_sprintf(&data, "pdma_rx_queue_%u_refill_fail", q);
 	}
 }
 
@@ -102,7 +101,6 @@ static void ralink_fe_get_ethtool_stats(struct net_device *ndev,
 		data[i++] = errors;
 		data[i++] = dropped;
 		data[i++] = READ_ONCE(tstats->ring_full);
-		data[i++] = READ_ONCE(tstats->kick);
 	}
 
 	for (q = 0; q < priv->rxqs; q++) {
