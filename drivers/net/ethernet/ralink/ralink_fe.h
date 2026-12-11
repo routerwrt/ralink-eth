@@ -515,9 +515,19 @@ struct ralink_fe_priv {
 	u32                msg_enable;
 };
 
+extern const struct ethtool_ops ralink_fe_ethtool_ops;
+
 
 u32 ralink_fe_r32(struct ralink_fe_priv *priv, u32 reg);
 void ralink_fe_w32(struct ralink_fe_priv *priv, u32 reg, u32 val);
+
+static inline struct ralink_fe_priv *
+ralink_fe_netdev_priv(struct net_device *ndev)
+{
+	struct ralink_port *port = netdev_priv(ndev);
+
+	return port->fe;
+}
 
 struct net_device *
 ralink_fe_alloc_port(struct ralink_fe_priv *priv,
