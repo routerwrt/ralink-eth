@@ -141,6 +141,15 @@ struct net_device;
 /* Switch extended/global registers */
 #define RALINK_GSW_CKGCR		0x3ff0
 #define RALINK_GSW_CPC			0x7010
+#define RALINK_CPC_SW_EN		BIT(31)
+#define RALINK_CPC_PBUS_EN		BIT(30)
+#define RALINK_CPC_FE_XFC		BIT(27)
+#define RALINK_CPC_WAN_XFC		BIT(26)
+#define RALINK_CPC_SWQUE_XFC		BIT(25)
+#define RALINK_CPC_FEQUE_XFC		BIT(24)
+#define RALINK_CPC_LAN_PAMP		GENMASK(23, 16)
+#define RALINK_CPC_FE2SW_IPG		GENMASK(15, 8)
+#define RALINK_CPC_SW2FE_IPG		GENMASK(7, 0)
 #define RALINK_GSW_GPC1			0x7014
 #define RALINK_GSW_GPC2			0x701c
 #define RALINK_GPC1_PHY_DIS		GENMASK(28, 24)

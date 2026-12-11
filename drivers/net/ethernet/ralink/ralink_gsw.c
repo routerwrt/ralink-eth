@@ -885,6 +885,5 @@ int ralink_gsw_init(struct ralink_fe_priv *priv)
 	if (ret)
 		return ret;
 
-	dev_info(dev, "GSW standalone ports: mask %#x\n", gsw->user_port_mask);
 	return 0;
 }

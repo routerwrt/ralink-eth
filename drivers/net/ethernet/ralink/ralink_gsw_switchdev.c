@@ -711,7 +711,6 @@ static void ralink_gsw_fdb_leave(struct ralink_gsw_switchdev *swdev, int port)
 	ralink_gsw_vlan_fail_closed(swdev);
 }
 
-
 static int ralink_gsw_port_vlan_add(struct ralink_gsw_switchdev *swdev,
 				   int port,
 				   const struct switchdev_obj_port_vlan *vlan,
@@ -757,17 +756,15 @@ static int ralink_gsw_port_vlan_add(struct ralink_gsw_switchdev *swdev,
 		entry->untagged &= ~BIT(port);
 
 	/* P6 transports the classified VID to Linux, not bridge-self tags. */
-	if (p->vlan_filtering) {
-		err = ralink_gsw_vlan_activate_locked(swdev, slot, extack);
-		if (err) {
-			if (!swdev->table_failed) {
-				if (allocated)
-					ralink_gsw_vlan_free_locked(swdev, slot);
-				else
-					*entry = old;
-			}
-			goto out;
+	err = ralink_gsw_vlan_activate_locked(swdev, slot, extack);
+	if (err) {
+		if (!swdev->table_failed) {
+			if (allocated)
+				ralink_gsw_vlan_free_locked(swdev, slot);
+			else
+				*entry = old;
 		}
+		goto out;
 	}
 
 	if (vlan->flags & BRIDGE_VLAN_INFO_PVID)
@@ -789,11 +786,13 @@ static int ralink_gsw_port_vlan_del(struct ralink_gsw_switchdev *swdev,
 	struct ralink_gsw *gsw = swdev->fe->gsw;
 	struct ralink_gsw_switchdev_vlan *entry;
 	int slot, err = 0;
+	u8 remaining;
 
 	if (swdev->table_failed)
 		return -EIO;
 
 	mutex_lock(&swdev->table_mutex);
+
 	slot = ralink_gsw_vlan_find_locked(swdev, vid, p->fid);
 	if (slot < 0)
 		goto out;
@@ -801,28 +800,30 @@ static int ralink_gsw_port_vlan_del(struct ralink_gsw_switchdev *swdev,
 	entry = &swdev->vlans[slot];
 	if (!(entry->members & BIT(port)))
 		goto out;
-	if (entry->active) {
-		u8 remaining = entry->members & ~(BIT(port) | BIT(gsw->cpu_port));
 
-		err = ralink_gsw_fdb_purge_locked(swdev, p->fid,
-					       remaining ? BIT(port) : 0xff,
-					       true, vid);
-		if (err) {
-			swdev->table_failed = true;
-			goto out;
-		}
+	remaining = entry->members & ~(BIT(port) | BIT(gsw->cpu_port));
+
+	err = ralink_gsw_fdb_purge_locked(swdev, p->fid,
+				       remaining ? BIT(port) : 0xff,
+				       true, vid);
+	if (err) {
+		swdev->table_failed = true;
+		goto out;
 	}
+
 	entry->members &= ~BIT(port);
 	entry->untagged &= ~BIT(port);
-	if (!(entry->members & ~BIT(gsw->cpu_port))) {
+
+	if (!remaining) {
 		err = ralink_gsw_vlan_deactivate_locked(swdev, slot);
 		if (!err)
 			ralink_gsw_vlan_free_locked(swdev, slot);
-	} else if (entry->active) {
+	} else {
 		err = ralink_gsw_vlan_write_locked(swdev, slot);
 		if (err)
 			swdev->table_failed = true;
 	}
+
 	if (err)
 		goto out;
 
@@ -831,19 +832,20 @@ static int ralink_gsw_port_vlan_del(struct ralink_gsw_switchdev *swdev,
 		if (p->vlan_filtering)
 			ralink_gsw_port_set_vlan_mode(swdev, port, true);
 	}
+
 out:
 	mutex_unlock(&swdev->table_mutex);
 	ralink_gsw_vlan_fail_closed(swdev);
+
 	return err;
 }
 
-/* Cache VLANs while filtering is off; do not change the tested L2 path. */
 static int ralink_gsw_bridge_vlan_filtering(struct ralink_gsw_switchdev *swdev,
 					   struct net_device *bridge,
 					   bool enable,
 					   struct netlink_ext_ack *extack)
 {
-	unsigned int i, j;
+	unsigned int i;
 	u8 fid = 0;
 	u16 proto;
 	int err = 0;
@@ -859,31 +861,18 @@ static int ralink_gsw_bridge_vlan_filtering(struct ralink_gsw_switchdev *swdev,
 			break;
 		}
 	}
+
 	if (!fid)
 		return -EOPNOTSUPP;
+
 	if (enable && (br_vlan_get_proto(bridge, &proto) ||
 		       proto != ETH_P_8021Q)) {
-		NL_SET_ERR_MSG_MOD(extack, "Only 802.1Q VLAN filtering is supported");
+		NL_SET_ERR_MSG_MOD(extack,
+				   "Only 802.1Q VLAN filtering is supported");
 		return -EINVAL;
 	}
 
 	mutex_lock(&swdev->table_mutex);
-	/* Check for collisions before any hardware writes. */
-	if (enable) {
-		for_each_set_bit(i, swdev->vlan_slots, RALINK_GSW_NUM_VLANS) {
-			if (swdev->vlans[i].fid != fid || swdev->vlans[i].internal)
-				continue;
-			for_each_set_bit(j, swdev->vlan_slots, RALINK_GSW_NUM_VLANS) {
-				if (swdev->vlans[j].fid != fid && swdev->vlans[j].active &&
-				    swdev->vlans[j].vid == swdev->vlans[i].vid) {
-					NL_SET_ERR_MSG_MOD(extack,
-							   "VID used by another hardware bridge");
-					err = -EBUSY;
-					goto out;
-				}
-			}
-		}
-	}
 
 	if (!enable && bitmap_full(swdev->vlan_slots, RALINK_GSW_NUM_VLANS)) {
 		err = -ENOSPC;
@@ -894,71 +883,69 @@ static int ralink_gsw_bridge_vlan_filtering(struct ralink_gsw_switchdev *swdev,
 	for (i = 0; i < RALINK_GSW_NUM_PORTS; i++) {
 		if (swdev->ports[i].bridge != bridge)
 			continue;
-		ralink_gsw_port_stp_state_set(swdev->fe->gsw, i, BR_STATE_DISABLED);
+
+		ralink_gsw_port_stp_state_set(swdev->fe->gsw, i,
+					      BR_STATE_DISABLED);
 	}
 
 	swdev->generation[fid]++;
+
 	err = ralink_gsw_fdb_purge_locked(swdev, fid, 0xff, false, 0);
 	if (err)
 		goto failed;
-	if (enable) {
-		err = ralink_gsw_internal_vlan_locked(swdev, fid, 0);
-		if (err)
-			goto failed;
-	}
 
-	for_each_set_bit(i, swdev->vlan_slots, RALINK_GSW_NUM_VLANS) {
-		if (swdev->vlans[i].internal || swdev->vlans[i].fid != fid ||
-		    swdev->vlans[i].active == enable)
-			continue;
-		if (enable)
-			err = ralink_gsw_vlan_activate_locked(swdev, i, extack);
-		else
-			err = ralink_gsw_vlan_deactivate_locked(swdev, i);
-		if (err)
-			goto failed;
-	}
-	if (!enable) {
+	if (enable)
+		err = ralink_gsw_internal_vlan_locked(swdev, fid, 0);
+	else
 		err = ralink_gsw_internal_vlan_locked(swdev, fid,
 					ralink_gsw_domain_members(swdev, fid));
-		if (err)
-			goto failed;
-	}
+
+	if (err)
+		goto failed;
 
 	for (i = 0; i < RALINK_GSW_NUM_PORTS; i++) {
 		if (swdev->ports[i].bridge != bridge)
 			continue;
+
 		swdev->ports[i].vlan_filtering = enable;
 		ralink_gsw_port_set_vlan_mode(swdev, i, enable);
 	}
+
 	ralink_gsw_update_port_matrices(swdev);
+
 	for (i = 0; i < RALINK_GSW_NUM_PORTS; i++) {
 		if (swdev->ports[i].bridge == bridge)
 			ralink_gsw_port_stp_state_set(swdev->fe->gsw, i,
 						      swdev->ports[i].stp_state);
 	}
+
 	goto out;
+
 failed:
 	swdev->table_failed = true;
 out:
 	mutex_unlock(&swdev->table_mutex);
 	ralink_gsw_vlan_fail_closed(swdev);
+
 	if (!err) {
 		for (i = 0; i < RALINK_GSW_NUM_PORTS; i++) {
 			struct ralink_port *port = swdev->fe->ports[i];
 
 			if (!port || swdev->ports[i].bridge != bridge)
 				continue;
+
 			err = switchdev_bridge_port_replay(port->ndev, port->ndev,
 					port, &swdev->switchdev_nb, NULL, extack);
 			if (err)
 				break;
 		}
+
 		if (err) {
 			swdev->table_failed = true;
 			ralink_gsw_vlan_fail_closed(swdev);
 		}
 	}
+
 	return err;
 }
 
