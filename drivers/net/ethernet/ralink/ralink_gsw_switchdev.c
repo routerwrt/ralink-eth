@@ -356,7 +356,7 @@ ralink_gsw_port_set_vlan_mode(struct ralink_gsw_switchdev *swdev, int port,
 		pvid = swdev->internal_vid[swdev->ports[port].fid];
 
 		pcr = FIELD_PREP(RALINK_PCR_EG_TAG,
-				 RALINK_PCR_EG_UNTAGGED) |
+				 RALINK_PCR_EG_TAGGED) |
 		      FIELD_PREP(RALINK_PCR_PORT_VLAN,
 				 RALINK_PORT_FALLBACK_MODE);
 
@@ -981,6 +981,25 @@ static void ralink_gsw_port_vlan_flush(struct ralink_gsw_switchdev *swdev,
 	}
 }
 
+static int
+ralink_gsw_vlan_init_default_locked(struct ralink_gsw_switchdev *swdev)
+{
+	struct ralink_gsw *gsw = swdev->fe->gsw;
+	struct ralink_gsw_switchdev_vlan *vlan;
+	int slot;
+
+	slot = ralink_gsw_vlan_alloc_locked(swdev, 0,
+					   RALINK_GSW_FID_STANDALONE);
+	if (slot < 0)
+		return slot;
+
+	vlan = &swdev->vlans[slot];
+	vlan->members = gsw->user_port_mask | BIT(gsw->cpu_port);
+	vlan->untagged = vlan->members;
+
+	return ralink_gsw_vlan_activate_locked(swdev, slot, NULL);
+}
+
 static int ralink_gsw_bridge_join(struct ralink_gsw_switchdev *swdev,
 				  struct ralink_port *port,
 				  struct net_device *bridge,
@@ -1569,9 +1588,12 @@ int ralink_gsw_switchdev_init(struct ralink_fe_priv *priv)
 
 	mutex_lock(&swdev->table_mutex);
 	err = ralink_gsw_fdb_cmd_locked(swdev, RALINK_FDB_FLUSH, 0, NULL);
+	if (!err)
+		err = ralink_gsw_vlan_init_default_locked(swdev);
 	mutex_unlock(&swdev->table_mutex);
 	if (err)
 		goto err_wq;
+
 	swdev->netdevice_nb.notifier_call = ralink_gsw_netdevice_event;
 	swdev->switchdev_nb.notifier_call = ralink_gsw_switchdev_event;
 	swdev->blocking_nb.notifier_call = ralink_gsw_switchdev_blocking_event;
