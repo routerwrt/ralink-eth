@@ -1009,6 +1009,7 @@ static int ralink_gsw_bridge_join(struct ralink_gsw_switchdev *swdev,
 	struct ralink_gsw *gsw = swdev->fe->gsw;
 	u16 proto;
 	int err, fid;
+	u32 val;
 
 	if (swdev->table_failed)
 		return -EIO;
@@ -1070,6 +1071,7 @@ static int ralink_gsw_bridge_join(struct ralink_gsw_switchdev *swdev,
 
 	ralink_gsw_port_stp_state_set(gsw, port->id, p->stp_state);
 	ralink_gsw_update_port_matrices(swdev);
+	ralink_fe_port_set_queues(port, true);
 
 	netdev_dbg(port->ndev, "GSW bridge join %s\n", bridge->name);
 
@@ -1081,6 +1083,7 @@ static void ralink_gsw_bridge_leave(struct ralink_gsw_switchdev *swdev,
 {
 	struct ralink_gsw_bridge_port *p = &swdev->ports[port->id];
 	struct ralink_gsw *gsw = swdev->fe->gsw;
+	u32 val;
 
 	if (!p->bridge)
 		return;
@@ -1109,6 +1112,7 @@ static void ralink_gsw_bridge_leave(struct ralink_gsw_switchdev *swdev,
 	ralink_gsw_update_port_matrices(swdev);
 	p->stp_state = BR_STATE_FORWARDING;
 	ralink_gsw_port_stp_state_set(gsw, port->id, p->stp_state);
+	ralink_fe_port_set_queues(port, false);
 }
 
 static int ralink_gsw_netdevice_event(struct notifier_block *nb,

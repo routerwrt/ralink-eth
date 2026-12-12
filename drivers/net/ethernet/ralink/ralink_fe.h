@@ -157,6 +157,7 @@ static const u32 rx_rst[] = {
 #define FE_COS_PORT_QUEUE(p, q)    ((u32)(q) << (16 + (p) * 2))
 
 /* CDM_CSG_CFG */
+#define CDM_CSG_CFG		0x0400
 #define CDM_CSG_CFG_INS_VLAN_MASK    GENMASK(31, 16)
 #define CDM_CSG_CFG_SP_RING_MASK    GENMASK(15, 8)
 #define CDM_CSG_CFG_SP_RING(port)    BIT(8 + (port))
@@ -519,6 +520,8 @@ extern const struct ethtool_ops ralink_fe_ethtool_ops;
 
 u32 ralink_fe_r32(struct ralink_fe_priv *priv, u32 reg);
 void ralink_fe_w32(struct ralink_fe_priv *priv, u32 reg, u32 val);
+
+void ralink_fe_port_set_queues(struct ralink_port *port, bool bridged);
 
 static inline struct ralink_fe_priv *
 ralink_fe_netdev_priv(struct net_device *ndev)

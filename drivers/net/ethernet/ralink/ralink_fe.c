@@ -88,6 +88,23 @@ static void ralink_fe_dma_enable(struct ralink_fe_priv *priv)
 	ralink_fe_w32(priv, pdma->glo_cfg, val);
 }
 
+void ralink_fe_port_set_queues(struct ralink_port *port, bool bridged)
+{
+	struct ralink_fe_priv *priv = port->fe;
+	u32 reg, val, mask;
+
+	if (priv->rxqs > 1) {
+		reg = priv->soc->sdm_regs ?
+		      priv->soc->sdm_regs->rring :
+		      priv->soc->cdm_regs->csg_cfg;
+
+		mask = BIT(8 + port->id);
+		val = ralink_fe_r32(priv, reg);
+		val = bridged ? val | mask : val & ~mask;
+		ralink_fe_w32(priv, reg, val);
+	}
+}
+
 static const struct dim_cq_moder ralink_rx_dim_profiles[] = {
 	{ .usec = 20,  .pkts = 4  },
 	{ .usec = 40,  .pkts = 8  },
@@ -1946,12 +1963,8 @@ static void ralink_fe_cdm_init(struct ralink_fe_priv *priv)
 	val = ralink_fe_r32(priv, cdm->csg_cfg);
 	val |= CDM_ICS_GEN_EN | CDM_UCS_GEN_EN | CDM_TCS_GEN_EN;
 
-	/*
-	 * FIXME: RX ring 1 steering is currently fixed to source port 0.
-	 * This should eventually follow the board/switch topology.
-	 */
-	if (priv->soc == &mt7620_data && priv->rxqs > 1)
-		val |= CDM_CSG_CFG_SP_RING(0);
+	if (priv->soc == &mt7620_data)
+		val &= ~CDM_CSG_CFG_SP_RING_MASK;
 
 	ralink_fe_w32(priv, cdm->csg_cfg, val);
 
@@ -1987,8 +2000,8 @@ static void ralink_fe_sdm_init(struct ralink_fe_priv *priv)
 
 	val = ralink_fe_r32(priv, sdm->con);
 
-	/* Priority-based RX ring selection. */
-	val &= ~SDM_PORT_MAP;
+	/* Source-port-based RX ring selection. */
+	val |= SDM_PORT_MAP;
 
 	/*
 	 * Report checksum errors in the RX descriptor instead of
@@ -1998,8 +2011,8 @@ static void ralink_fe_sdm_init(struct ralink_fe_priv *priv)
 
 	ralink_fe_w32(priv, sdm->con, val);
 
-	/* Priority 2 -> RX ring 1. */
-	ralink_fe_w32(priv, sdm->rring, BIT(2));
+	/* Initially direct all source ports to RX ring 0. */
+	ralink_fe_w32(priv, sdm->rring, 0);
 
 	/* Disable SDM TX flow-control mapping. */
 	ralink_fe_w32(priv, sdm->tring, 0);
