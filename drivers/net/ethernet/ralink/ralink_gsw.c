@@ -676,6 +676,12 @@ static int ralink_gsw_hw_init(struct ralink_gsw *gsw)
 	ralink_gsw_setup_standalone(gsw);
 	ralink_gsw_setup_ephy_visibility(gsw);
 
+	/* FIXME*/
+	ralink_gsw_rmw(gsw, RALINK_GSW_CPC,
+	       RALINK_CPC_FE_XFC |
+	       RALINK_CPC_WAN_XFC |
+	       RALINK_CPC_FEQUE_XFC, 0);
+
 	return 0;
 }
 
@@ -777,7 +783,7 @@ static int ralink_gsw_get_reset(struct ralink_gsw *gsw, const char *name,
 	if (IS_ERR(rst))
 		return PTR_ERR(rst);
 
-	ret = reset_control_deassert(rst);
+	ret = reset_control_reset(rst);
 	if (ret) {
 		reset_control_put(rst);
 		return ret;
@@ -861,9 +867,6 @@ int ralink_gsw_init(struct ralink_fe_priv *priv)
 			return ret;
 	}
 
-	ret = ralink_gsw_get_reset(gsw, "gsw", &gsw->rst_gsw);
-	if (ret)
-		return ret;
 	ret = ralink_gsw_get_reset(gsw, "ephy", &gsw->rst_ephy);
 	if (ret)
 		return ret;

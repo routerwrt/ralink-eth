@@ -2092,18 +2092,47 @@ static int ralink_fe_hw_init(struct platform_device *pdev,
 	priv->rst_fe = devm_reset_control_get_optional_exclusive(dev, "fe");
 	if (IS_ERR(priv->rst_fe)) {
 		err = dev_err_probe(dev, PTR_ERR(priv->rst_fe),
-				"failed to get fe reset");
+				    "failed to get fe reset");
 		goto err_clk;
 	}
 
-	if (priv->rst_fe) {
-		err = reset_control_deassert(priv->rst_fe);
-		if (err) {
-			err = dev_err_probe(dev, err,
-				"failed to deassert fe reset");
-			goto err_clk;
-		}
+	priv->rst_esw = devm_reset_control_get_optional_exclusive(dev, "esw");
+	if (IS_ERR(priv->rst_esw)) {
+		err = dev_err_probe(dev, PTR_ERR(priv->rst_esw),
+				    "failed to get switch reset");
+		goto err_clk;
 	}
+
+	/* Reset FE and embedded switch together. */
+	err = reset_control_assert(priv->rst_fe);
+	if (err)
+		goto err_clk;
+
+	err = reset_control_assert(priv->rst_esw);
+	if (err)
+		goto err_clk;
+
+	usleep_range(60, 120);
+
+	err = reset_control_deassert(priv->rst_fe);
+	if (err)
+		goto err_clk;
+
+	err = reset_control_deassert(priv->rst_esw);
+	if (err)
+		goto err_clk;
+
+	usleep_range(1000, 1200);
+
+	/* MT7620-specific configuration. */
+	if (priv->soc == &mt7620_data) {
+		ralink_fe_w32(priv, FE_RST_GL, BIT(0));
+		ralink_fe_w32(priv, FE_RST_GL, 0);
+
+		ralink_fe_w32(priv, FE_G2P_FC, 0);
+		ralink_fe_w32(priv, FE_P2G_FC, 0);
+	}
+
 	ralink_fe_pdma_sched_init(priv);
 	ralink_fe_cdm_init(priv);
 
@@ -2128,8 +2157,8 @@ err_clk:
 
 static void ralink_fe_hw_cleanup(struct ralink_fe_priv *priv)
 {
-	if (priv->rst_fe)
-		reset_control_assert(priv->rst_fe);
+	reset_control_assert(priv->rst_fe);
+	reset_control_assert(priv->rst_esw);
 
 	if (priv->clk)
 		clk_disable_unprepare(priv->clk);
@@ -2588,8 +2617,8 @@ static const struct ralink_fe_soc_data mt7620_data = {
 	.gdma1_regs = &mt7620_gdma_regs,
 	.gdma2_regs = &mt7620_gdma2_regs,
 
-	.txqs = 4,
-	.rxqs = 2,
+	.txqs = 1,
+	.rxqs = 1,
 
 	.rx4_v2 = true,
 	.rx4_sp_valid = true,

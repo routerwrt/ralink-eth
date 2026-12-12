@@ -156,6 +156,18 @@ static const u32 rx_rst[] = {
 #define FE_COS_EXT_SW_EN    BIT(30)
 #define FE_COS_PORT_QUEUE(p, q)    ((u32)(q) << (16 + (p) * 2))
 
+/* MT7620 GSW <-> PDMA flow control */
+#define FE_G2P_FC		0x0018
+#define FE_P2G_FC		0x001c
+
+/* PSE */
+#define FE_RST_GL		0x0004
+#define FE_RST_PSE		BIT(0)
+
+#define PSE_FQFC_CFG		0x0500
+#define PSE_IQ_CFG		0x0504
+#define PSE_QUE_STA		0x0508
+
 /* CDM_CSG_CFG */
 #define CDM_CSG_CFG		0x0400
 #define CDM_CSG_CFG_INS_VLAN_MASK    GENMASK(31, 16)
@@ -462,57 +474,58 @@ struct ralink_port {
 };
 
 struct ralink_fe_priv {
-	void __iomem            *base;
-	void __iomem            *int_status;
-	void __iomem            *int_enable;
+	void __iomem			*base;
+	void __iomem			*int_status;
+	void __iomem			*int_enable;
 
-	struct device            *dev;
-	struct net_device        *dummy_ndev;
-	struct ralink_port         *ports[RALINK_MAX_PORTS];
-	unsigned int users;
+	struct device			*dev;
+	struct net_device		*dummy_ndev;
+	struct ralink_port		*ports[RALINK_MAX_PORTS];
+	unsigned int			users;
 
-	struct ralink_gsw       *gsw;
-	struct ra_ppe            *ppe;
-	u8                ppe_reason_unbind_rate;
-	u8                ppe_reason_keepalive;
+	struct ralink_gsw		*gsw;
+	struct ra_ppe			*ppe;
+	u8				ppe_reason_unbind_rate;
+	u8				ppe_reason_keepalive;
 
-	bool                rx4_v2;
-	bool                rx4_sp_valid;
-	u8                *vlan_idx;
-	u16               *vlan_inflight;
-	u8                vlan_next_idx;
-	spinlock_t            vlan_lock;
+	bool				rx4_v2;
+	bool				rx4_sp_valid;
+	u8				*vlan_idx;
+	u16				*vlan_inflight;
+	u8				vlan_next_idx;
+	spinlock_t			vlan_lock;
 
-	const struct ralink_fe_soc_data    *soc;
+	const struct ralink_fe_soc_data	*soc;
 
-	struct clk            *clk;
-	struct reset_control        *rst_fe;
-	int                irq;
-	spinlock_t            irq_lock;
-	u32                irq_mask;
+	struct clk			*clk;
+	struct reset_control		*rst_fe;
+	struct reset_control		*rst_esw;
+	int				irq;
+	spinlock_t			irq_lock;
+	u32				irq_mask;
 
-	u32                rx_irq_mask;
-	u32                tx_irq_mask;
-	u32                irq_mask_all;
-	int                tx_poll_next;
-	u8                txqs;
-	u8                rxqs;
+	u32				rx_irq_mask;
+	u32				tx_irq_mask;
+	u32				irq_mask_all;
+	int				tx_poll_next;
+	u8				txqs;
+	u8				rxqs;
 
-	struct mutex            mdio_lock;
+	struct mutex			mdio_lock;
 
-	struct phylink            *phylink;
-	struct phylink_config        phylink_config;
+	struct phylink			*phylink;
+	struct phylink_config		phylink_config;
 
-	struct ralink_fe_tx_ring    tx_ring[RALINK_FE_MAX_TXQ];
-	struct ralink_fe_rx_ring    rx_ring[RALINK_FE_MAX_RXQ];
-	struct napi_struct        tx_napi_all;
-	struct napi_struct        rx_napi_all;
+	struct ralink_fe_tx_ring	tx_ring[RALINK_FE_MAX_TXQ];
+	struct ralink_fe_rx_ring	rx_ring[RALINK_FE_MAX_RXQ];
+	struct napi_struct		tx_napi_all;
+	struct napi_struct		rx_napi_all;
 
 	struct ralink_tx_completed
 			tx_completed[RALINK_MAX_PORTS][RALINK_MAX_TX_QUEUES];
-	struct ralink_fe_dim_state    dim;
-	struct ralink_port *rx_ports[RALINK_MAX_PORTS];
-	u32                msg_enable;
+	struct ralink_fe_dim_state	dim;
+	struct ralink_port		*rx_ports[RALINK_MAX_PORTS];
+	u32				msg_enable;
 };
 
 extern const struct ethtool_ops ralink_fe_ethtool_ops;
