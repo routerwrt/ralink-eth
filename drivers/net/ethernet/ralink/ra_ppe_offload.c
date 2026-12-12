@@ -9,9 +9,11 @@
 #include <linux/tc_act/tc_csum.h>
 #include <linux/udp.h>
 
+#include <net/dsa.h>
 #include <net/flow_offload.h>
 #include <net/pkt_cls.h>
 
+#include "ralink_fe.h"
 #include "ra_ppe.h"
 #include "ra_ppe_offload.h"
 
@@ -196,14 +198,18 @@ ra_flow_parse_match(struct flow_cls_offload *f,
 	flow_rule_match_meta(rule, &meta);
 
 	/*
-	 * ingress_ifindex is part of the flower representation but does not
-	 * form part of the hardware flow tuple.
+	 * Keep the Linux ingress identity outside the hardware tuple. It
+	 * must be resolved and checked before promoting an UNBIND slot.
 	 */
-	if (meta.mask->ingress_iftype || meta.mask->l2_miss) {
+	if (meta.mask->ingress_iftype || meta.mask->l2_miss ||
+	    meta.mask->ingress_ifindex != U32_MAX ||
+	    !meta.key->ingress_ifindex) {
 		NL_SET_ERR_MSG_MOD(f->common.extack,
 				   "Unsupported flower metadata for PPE");
 		return -EOPNOTSUPP;
 	}
+
+	data->ingress_ifindex = meta.key->ingress_ifindex;
 
 	flow_rule_match_control(rule, &control);
 
@@ -553,7 +559,7 @@ ra_ppe_flow_insert(struct ra_ppe *ppe, struct ra_flow_entry *entry)
 	 *
 	 * Once this succeeds, a hardware notification may find the flow.
 	 */
-	err = rhashtable_insert_fast(&ppe->flow_tuple_table,
+	err = rhashtable_lookup_insert_fast(&ppe->flow_tuple_table,
 				     &entry->tuple_node,
 				     ra_flow_tuple_ht_params);
 	if (err)
@@ -581,6 +587,71 @@ ra_ppe_flow_unlink(struct ra_ppe *ppe, struct ra_flow_entry *entry)
 	rhashtable_remove_fast(&ppe->flow_table,
 			       &entry->cookie_node,
 			       ra_flow_ht_params);
+}
+
+/*
+ * Resolve an endpoint without interpreting a foreign netdev's private data.
+ * The old PPEv1 DSA path is retained only for a conduit belonging to this FE.
+ */
+static struct ralink_port *
+ra_ppe_flow_port(struct ra_ppe *ppe, struct net_device *dev)
+{
+	struct ralink_port *port;
+
+	port = ralink_fe_find_port(ppe->fe, dev);
+	if (port)
+		return port;
+
+#if IS_REACHABLE(CONFIG_NET_DSA)
+	if (dev && !ppe->fe->gsw) {
+		struct dsa_port *dp = dsa_port_from_netdev(dev);
+
+		if (!IS_ERR(dp) && dp->cpu_dp)
+			return ralink_fe_find_port(ppe->fe,
+						  dsa_port_to_conduit(dp));
+	}
+#endif
+
+	return NULL;
+}
+
+/*
+ * Called under ppe->lock in the RX path. Validate the ingress of this
+ * notification as well as the current eligibility of both endpoints.
+ * Subsequent hardware matches are still based on the PPE's tuple format.
+ */
+bool ra_ppe_flow_can_bind(struct ra_ppe *ppe, const struct ra_flow_entry *entry,
+			  const struct ralink_port *port)
+{
+	struct ralink_port *out;
+
+	if (!port || port->id != entry->in_port)
+		return false;
+
+	out = READ_ONCE(ppe->fe->ports[entry->out_port]);
+	return out;
+}
+
+static int
+ra_ppe_flow_resolve_ports(struct ra_ppe *ppe, struct flow_cls_offload *f,
+			  struct ra_flow_data *data)
+{
+	struct net_device *in_dev;
+
+	rcu_read_lock();
+	in_dev = dev_get_by_index_rcu(dev_net(data->out_dev),
+				     data->ingress_ifindex);
+	data->in_port = ra_ppe_flow_port(ppe, in_dev);
+	data->out_port = ra_ppe_flow_port(ppe, data->out_dev);
+	rcu_read_unlock();
+
+	if (!data->in_port || !data->out_port) {
+		NL_SET_ERR_MSG_MOD(f->common.extack,
+			"PPE requires native FE ports");
+		return -EOPNOTSUPP;
+	}
+
+	return 0;
 }
 
 static int
@@ -619,38 +690,33 @@ ra_ppe_flow_replace(struct ra_ppe *ppe, struct flow_cls_offload *f)
 		return -EINVAL;
 	}
 
+	err = ra_ppe_flow_resolve_ports(ppe, f, &data);
+	if (err)
+		return err;
+
 	err = ops->prepare(ppe, f, &data, &entry);
 	if (err)
 		return err;
 
 	entry->cookie = f->cookie;
+	entry->in_port = data.in_port->id;
+	entry->out_port = data.out_port->id;
 	ra_flow_key_from_data(&entry->key, &data);
 
 	err = ra_ppe_flow_insert(ppe, entry);
 	if (err)
 		kfree(entry);
 
-	pr_info("PPE: entry done: %08x\n", entry);
-
 	return err;
 }
 
-static int
-ra_ppe_flow_destroy(struct ra_ppe *ppe, struct flow_cls_offload *f)
+static void
+ra_ppe_flow_delete(struct ra_ppe *ppe, struct ra_flow_entry *entry)
 {
 	const struct ra_ppe_offload_ops *ops = ppe->ops->offload;
-	struct ra_flow_entry *entry;
 
 	lockdep_assert_held(&ppe->flow_lock);
 
-	entry = ra_ppe_flow_lookup_cookie(ppe, f->cookie);
-	if (!entry)
-		return 0;
-
-	/*
-	 * Prevent an RX reader which already obtained this entry from
-	 * creating a new hardware association.
-	 */
 	spin_lock_bh(&ppe->lock);
 	entry->dead = true;
 	spin_unlock_bh(&ppe->lock);
@@ -659,10 +725,50 @@ ra_ppe_flow_destroy(struct ra_ppe *ppe, struct flow_cls_offload *f)
 		ops->remove(ppe, entry);
 
 	ra_ppe_flow_unlink(ppe, entry);
-
 	kfree_rcu(entry, rcu);
+}
+
+static int
+ra_ppe_flow_destroy(struct ra_ppe *ppe, struct flow_cls_offload *f)
+{
+	struct ra_flow_entry *entry;
+
+	lockdep_assert_held(&ppe->flow_lock);
+
+	entry = ra_ppe_flow_lookup_cookie(ppe, f->cookie);
+	if (entry)
+		ra_ppe_flow_delete(ppe, entry);
 
 	return 0;
+}
+
+/* Called with datapath eligibility cleared, before a port changes role. */
+void ra_ppe_offload_purge_port(struct ra_ppe *ppe, u8 port_id)
+{
+	struct rhashtable_iter iter;
+	struct ra_flow_entry *entry;
+
+	mutex_lock(&ppe->flow_lock);
+	rhashtable_walk_enter(&ppe->flow_table, &iter);
+	rhashtable_walk_start(&iter);
+
+	for (;;) {
+		entry = rhashtable_walk_next(&iter);
+		if (!entry)
+			break;
+		if (IS_ERR(entry)) {
+			if (PTR_ERR(entry) == -EAGAIN)
+				continue;
+			break;
+		}
+
+		if (entry->in_port == port_id || entry->out_port == port_id)
+			ra_ppe_flow_delete(ppe, entry);
+	}
+
+	rhashtable_walk_stop(&iter);
+	rhashtable_walk_exit(&iter);
+	mutex_unlock(&ppe->flow_lock);
 }
 
 static int
@@ -697,15 +803,12 @@ ra_ppe_setup_tc_cls_flower(struct ra_ppe *ppe,
 	case FLOW_CLS_REPLACE:
 		err = ra_ppe_flow_replace(ppe, f);
 		break;
-
 	case FLOW_CLS_DESTROY:
 		err = ra_ppe_flow_destroy(ppe, f);
 		break;
-
 	case FLOW_CLS_STATS:
 		err = ra_ppe_flow_stats(ppe, f);
 		break;
-
 	default:
 		err = -EOPNOTSUPP;
 		break;
@@ -728,8 +831,7 @@ ra_ppe_setup_tc_block_cb(enum tc_setup_type type, void *type_data,
 	return ra_ppe_setup_tc_cls_flower(ppe, type_data);
 }
 
-int ra_ppe_setup_tc_block(struct ra_ppe *ppe, struct net_device *dev,
-			  struct flow_block_offload *f)
+int ra_ppe_setup_tc_block(struct ra_ppe *ppe, struct flow_block_offload *f)
 {
 	struct flow_block_cb *block_cb;
 	flow_setup_cb_t *cb = ra_ppe_setup_tc_block_cb;
@@ -744,13 +846,13 @@ int ra_ppe_setup_tc_block(struct ra_ppe *ppe, struct net_device *dev,
 
 	switch (f->command) {
 	case FLOW_BLOCK_BIND:
-		block_cb = flow_block_cb_lookup(f->block, cb, dev);
+		block_cb = flow_block_cb_lookup(f->block, cb, ppe);
 		if (block_cb) {
 			flow_block_cb_incref(block_cb);
 			return 0;
 		}
 
-		block_cb = flow_block_cb_alloc(cb, dev, ppe, NULL);
+		block_cb = flow_block_cb_alloc(cb, ppe, ppe, NULL);
 		if (IS_ERR(block_cb))
 			return PTR_ERR(block_cb);
 
@@ -761,7 +863,7 @@ int ra_ppe_setup_tc_block(struct ra_ppe *ppe, struct net_device *dev,
 		return 0;
 
 	case FLOW_BLOCK_UNBIND:
-		block_cb = flow_block_cb_lookup(f->block, cb, dev);
+		block_cb = flow_block_cb_lookup(f->block, cb, ppe);
 		if (!block_cb)
 			return -ENOENT;
 

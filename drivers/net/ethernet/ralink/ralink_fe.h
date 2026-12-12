@@ -487,6 +487,7 @@ struct ralink_fe_priv {
 	struct ra_ppe			*ppe;
 	u8				ppe_reason_unbind_rate;
 	u8				ppe_reason_keepalive;
+	u8				ppe_reason_keepalive_alt;
 
 	bool				rx4_v2;
 	bool				rx4_sp_valid;
@@ -542,6 +543,25 @@ ralink_fe_netdev_priv(struct net_device *ndev)
 	struct ralink_port *port = netdev_priv(ndev);
 
 	return port->fe;
+}
+
+/* A foreign netdev is never interpreted as struct ralink_port. */
+static inline struct ralink_port *
+ralink_fe_find_port(struct ralink_fe_priv *priv, const struct net_device *dev)
+{
+	unsigned int i;
+
+	if (!dev)
+		return NULL;
+
+	for (i = 0; i < ARRAY_SIZE(priv->ports); i++) {
+		struct ralink_port *port = READ_ONCE(priv->ports[i]);
+
+		if (port && port->ndev == dev)
+			return port;
+	}
+
+	return NULL;
 }
 
 struct net_device *

@@ -2,8 +2,6 @@
 
 #include <linux/bitfield.h>
 #include <linux/dma-mapping.h>
-#include <linux/dsa/8021q.h>
-#include <linux/if_bridge.h>
 #include <linux/if_ether.h>
 #include <linux/if_vlan.h>
 #include <linux/jiffies.h>
@@ -11,11 +9,11 @@
 #include <linux/string.h>
 #include <linux/unaligned.h>
 
-#include <net/dsa.h>
 #include <net/flow_offload.h>
 #include <net/pkt_cls.h>
 
 #include "ralink_fe.h"
+#include "ralink_gsw.h"
 #include "ra_ppe.h"
 #include "ra_ppe_offload.h"
 #include "ra_ppe_v2_foe.h"
@@ -247,10 +245,12 @@ ra_ppe_v2_resolve_output(struct ra_ppe *ppe,
 			 const struct ra_flow_data *data,
 			 struct ra_ppe_v2_output *out)
 {
-#if IS_ENABLED(CONFIG_NET_DSA)
-	struct dsa_port *dp;
-	struct net_device *br;
-#endif
+	/* Keep the existing IPv6 descriptor code for the next bring-up. */
+	if (data->n_proto != htons(ETH_P_IP)) {
+		NL_SET_ERR_MSG_MOD(f->common.extack,
+				   "PPEv2 IPv6 offload not enabled yet");
+		return -EOPNOTSUPP;
+	}
 
 	if (data->vlan.push &&
 	    data->vlan.push_proto != htons(ETH_P_8021Q)) {
@@ -259,72 +259,15 @@ ra_ppe_v2_resolve_output(struct ra_ppe *ppe,
 		return -EOPNOTSUPP;
 	}
 
-#if IS_ENABLED(CONFIG_NET_DSA)
-	dp = dsa_port_from_netdev(data->out_dev);
-	if (!IS_ERR(dp)) {
-		if (!dp->cpu_dp || !dp->cpu_dp->tag_ops ||
-		    dp->cpu_dp->tag_ops->proto != DSA_TAG_PROTO_RALINK_8021Q)
-			return -EOPNOTSUPP;
-
-		if (dp->index > 5)
-			return -EOPNOTSUPP;
-
-		out->fpidx = dp->index;
-
-		br = dsa_port_bridge_dev_get(dp);
-
-		if (br && br_vlan_enabled(br)) {
-			u16 pvid;
-			int err;
-
-			if (data->vlan.push) {
-				out->vlan1 = ra_ppe_v2_vlan_tci(
-						data->vlan.push_vid,
-						data->vlan.push_prio);
-				out->vlan_layers = 1;
-				goto pppoe;
-			}
-
-			if (data->vlan.pop)
-				goto pppoe;
-
-			rcu_read_lock();
-			err = br_vlan_get_pvid_rcu(br, &pvid);
-			rcu_read_unlock();
-			if (err)
-				return err;
-
-			out->vlan1 = pvid;
-			out->vlan_layers = 1;
-
-			goto pppoe;
-		}
-
-		if (br) {
-			unsigned int bridge_num;
-
-			bridge_num = dsa_port_bridge_num_get(dp);
-
-			out->vlan1 = dsa_tag_8021q_bridge_vid(bridge_num);
-			out->vlan_layers = 1;
-
-			goto pppoe;
-		}
-
-		out->vlan1 = dsa_tag_8021q_standalone_vid(dp);
-		out->vlan_layers = 1;
-
-		goto pppoe;
-	}
-#endif
-
 	/*
-	 * Non-DSA output must be the FE netdev itself.
+	 * Native GSW ports require no DSA transport VLAN. FPIDX indexes
+	 * the force-port bitmap programmed by ra_ppe_v2_config_fp_bmap().
 	 */
-	if (data->out_dev != ppe->fe->ndev)
+	if (!ppe->fe->gsw || !data->out_port ||
+	    data->out_port->id >= RALINK_GSW_CPU_PORT)
 		return -EOPNOTSUPP;
 
-	out->fpidx = RA_PPE_V2_FPIDX_LOOKUP;
+	out->fpidx = data->out_port->id;
 
 	if (data->vlan.push) {
 		out->vlan1 = ra_ppe_v2_vlan_tci(data->vlan.push_vid,
@@ -332,7 +275,6 @@ ra_ppe_v2_resolve_output(struct ra_ppe *ppe,
 		out->vlan_layers = 1;
 	}
 
-pppoe:
 	if (data->pppoe.push) {
 		out->pppoe = true;
 		out->pppoe_id = data->pppoe.sid;
@@ -590,7 +532,8 @@ ra_ppe_v2_preserve_learned_tuple(struct ra_ppe_v2_foe_entry *bind,
 }
 
 static bool
-ra_ppe_v2_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive)
+ra_ppe_v2_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive,
+			 const struct ralink_port *port)
 {
 	struct ra_ppe_v2_flow_entry *v2_entry;
 	struct ra_ppe_v2_foe_entry *hw_entry;
@@ -635,6 +578,13 @@ ra_ppe_v2_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive)
 		ret = true;
 		goto out_unlock;
 	}
+
+	/*
+	 * A rate-reach notification must come from the authorized ingress.
+	 * This validates promotion, not subsequent hardware tuple matches.
+	 */
+	if (!ra_ppe_flow_can_bind(ppe, entry, port))
+		goto out_unlock;
 
 	/*
 	 * Retain a previous hardware association while its old slot remains

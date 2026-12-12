@@ -29,22 +29,22 @@ void ra_ppe_stop(struct ra_ppe *ppe)
 	ppe->ops->stop(ppe);
 }
 
-int ra_ppe_setup_tc(struct ra_ppe *ppe, struct net_device *dev,
-		    void *type_data)
+int ra_ppe_setup_tc(struct ra_ppe *ppe, void *type_data)
 {
 	if (!ppe || !ppe->ops || !ppe->ops->offload)
 		return -EOPNOTSUPP;
 
-	return ra_ppe_setup_tc_block(ppe, dev, type_data);
+	return ra_ppe_setup_tc_block(ppe, type_data);
 }
 
-bool ra_ppe_offload_check(struct ra_ppe *ppe, u16 index, bool keepalive)
+bool ra_ppe_offload_check(struct ra_ppe *ppe, u16 index, bool keepalive,
+			  const struct ralink_port *port)
 {
 	if (!ppe || !ppe->ops || !ppe->ops->offload ||
 	    !ppe->ops->offload->check)
 		return false;
 
-	return ppe->ops->offload->check(ppe, index, keepalive);
+	return ppe->ops->offload->check(ppe, index, keepalive, port);
 }
 
 int ra_ppe_init(struct ralink_fe_priv *priv)
@@ -97,11 +97,18 @@ int ra_ppe_init(struct ralink_fe_priv *priv)
 			goto err_foe;
 	}
 
-	err = ra_acl_v1_init(ppe);
-	if (err)
-		return err;
+	/* Keep the legacy ACLv1 ABI until its implementation is separated. */
+	if (IS_ENABLED(CONFIG_RALINK_FE_PPE_V1) && !priv->rx4_v2) {
+		err = ra_acl_v1_init(ppe);
+		if (err)
+			goto err_hw;
+	}
 
 	return 0;
+
+err_hw:
+	if (ppe->ops->deinit)
+		ppe->ops->deinit(ppe);
 
 err_foe:
 	dma_free_coherent(ppe->dev, size,
@@ -132,6 +139,7 @@ void ra_ppe_deinit(struct ra_ppe *ppe)
 	 * generations which remain active for the device lifetime leave
 	 * these callbacks unset.
 	 */
+	unregister_netdevice_notifier(&ppe->port_nb);
 	ra_ppe_stop(ppe);
 
 	/*
@@ -143,7 +151,8 @@ void ra_ppe_deinit(struct ra_ppe *ppe)
 
 	ra_ppe_offload_deinit(ppe);
 
-	ra_acl_v1_deinit(ppe);
+	if (IS_ENABLED(CONFIG_RALINK_FE_PPE_V1) && !ppe->fe->rx4_v2)
+		ra_acl_v1_deinit(ppe);
 
 	if (!ppe->foe_table)
 		return;

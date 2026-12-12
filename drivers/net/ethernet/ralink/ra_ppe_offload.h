@@ -10,6 +10,7 @@
 #include <net/flow_offload.h>
 
 struct ra_ppe;
+struct ralink_port;
 
 /*
  * Keep the generic flow key independent of a PPE descriptor format.
@@ -57,6 +58,8 @@ struct ra_flow_entry {
 	 * its lifetime semantics are common.
 	 */
 	u16 hash;
+	u8 in_port;
+	u8 out_port;
 	bool hash_valid;
 
 	/* Protected by ppe->lock. */
@@ -127,7 +130,11 @@ struct ra_flow_data {
 	__be16 new_src_port;
 	__be16 new_dst_port;
 
+	/* Linux endpoints; their native FE ports are resolved centrally. */
+	int ingress_ifindex;
 	struct net_device *out_dev;
+	struct ralink_port *in_port;
+	struct ralink_port *out_port;
 
 	struct ra_flow_vlan vlan;
 	struct ra_flow_pppoe pppoe;
@@ -140,16 +147,18 @@ struct ra_ppe_offload_ops {
 		       struct ra_flow_entry **flow);
 	void (*remove)(struct ra_ppe *ppe,
 		       struct ra_flow_entry *entry);
-	bool (*check)(struct ra_ppe *ppe, u16 foe, bool keepalive);
+	bool (*check)(struct ra_ppe *ppe, u16 foe, bool keepalive,
+		      const struct ralink_port *port);
 };
 
 extern const struct ra_ppe_offload_ops ra_ppe_v1_offload_ops;
 extern const struct ra_ppe_offload_ops ra_ppe_v2_offload_ops;
 
 int ra_ppe_setup_tc_block(struct ra_ppe *ppe,
-			  struct net_device *dev,
 			  struct flow_block_offload *f);
 
+bool ra_ppe_flow_can_bind(struct ra_ppe *ppe, const struct ra_flow_entry *entry,
+			  const struct ralink_port *port);
 int ra_ppe_offload_init(struct ra_ppe *ppe);
 void ra_ppe_offload_reset(struct ra_ppe *ppe);
 void ra_ppe_offload_deinit(struct ra_ppe *ppe);

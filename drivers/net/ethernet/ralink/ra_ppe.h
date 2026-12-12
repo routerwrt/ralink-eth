@@ -7,6 +7,7 @@
 #include <linux/io.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
+#include <linux/notifier.h>
 #include <linux/rhashtable.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
@@ -15,6 +16,7 @@
 
 struct net_device;
 struct ralink_fe_priv;
+struct ralink_port;
 struct ra_ppe;
 
 struct ra_ppe_offload_ops;
@@ -40,7 +42,6 @@ struct ra_ppe {
 	void __iomem *base;
 
 	const struct ra_ppe_ops *ops;
-	bool ralink_dsa;
 
 	void *foe_table;
 	dma_addr_t foe_phys;
@@ -64,6 +65,7 @@ struct ra_ppe {
 	struct rhashtable flow_table;
 	struct rhashtable flow_tuple_table;
 
+	struct notifier_block port_nb;
 	struct list_head flow_block_cb_list;
 	struct mutex flow_lock;
 #if IS_ENABLED(CONFIG_RALINK_FE_PPE_V1)
@@ -102,20 +104,20 @@ void ra_ppe_stop(struct ra_ppe *ppe);
 void ra_ppe_deinit(struct ra_ppe *ppe);
 
 #if IS_ENABLED(CONFIG_RALINK_FE_PPE)
-int ra_ppe_setup_tc(struct ra_ppe *ppe, struct net_device *dev,
-		    void *type_data);
+int ra_ppe_setup_tc(struct ra_ppe *ppe, void *type_data);
 
 #else
 static inline int
-ra_ppe_setup_tc(struct ra_ppe *ppe, struct net_device *dev,
-		void *type_data)
+ra_ppe_setup_tc(struct ra_ppe *ppe, void *type_data)
 {
 	return -EOPNOTSUPP;
 }
 #endif
 
 
-bool ra_ppe_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive);
+bool ra_ppe_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive,
+			  const struct ralink_port *port);
+void ra_ppe_offload_purge_port(struct ra_ppe *ppe, u8 port_id);
 
 #ifdef CONFIG_RALINK_FE_PPE_V1
 extern const struct ra_ppe_ops ra_ppe_v1_ops;

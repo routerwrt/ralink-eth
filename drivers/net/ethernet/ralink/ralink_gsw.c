@@ -557,6 +557,7 @@ static void ralink_gsw_setup_standalone(struct ralink_gsw *gsw)
 
 	for (port = 0; port < RALINK_GSW_NUM_PORTS; port++) {
 		u32 matrix = 0, pvc = 0;
+		u32 mode = RALINK_PORT_FALLBACK_MODE;
 
 		ralink_gsw_w32(gsw, RALINK_GSW_TPF(port), 0);
 		ralink_gsw_rmw(gsw, RALINK_GSW_PSC(port),
@@ -577,19 +578,19 @@ static void ralink_gsw_setup_standalone(struct ralink_gsw *gsw)
 
 			if (gsw->user_port_mask & BIT(port))
 				matrix = BIT(gsw->cpu_port);
+				mode = RALINK_PORT_MATRIX_MODE;
 
 			ralink_gsw_pmcr_write_link(gsw, port, false,
 						 SPEED_UNKNOWN, DUPLEX_UNKNOWN,
 						 false, false);
 		}
 
-		/* Matrix mode deliberately bypasses any stale VLAN table. */
+		/* Standalone user ports must bypass the VLAN table. */
 		ralink_gsw_rmw(gsw, RALINK_GSW_PCR(port),
 			       RALINK_PCR_EG_TAG | RALINK_PCR_PORT_MATRIX |
 			       RALINK_PCR_PORT_VLAN,
 			       FIELD_PREP(RALINK_PCR_PORT_MATRIX, matrix) |
-			       FIELD_PREP(RALINK_PCR_PORT_VLAN,
-					  RALINK_PORT_FALLBACK_MODE) |
+			       FIELD_PREP(RALINK_PCR_PORT_VLAN, mode) |
 			       FIELD_PREP(RALINK_PCR_EG_TAG,
 					  port == gsw->cpu_port ?
 					  RALINK_PCR_EG_UNTAGGED :
@@ -615,6 +616,62 @@ static void ralink_gsw_setup_standalone(struct ralink_gsw *gsw)
 		       RALINK_MFC_CPU_EN |
 		       FIELD_PREP(RALINK_MFC_CPU_PORT, gsw->cpu_port));
 	ralink_gsw_port_force_link(gsw, gsw->cpu_port, SPEED_1000, true);
+}
+
+/*
+ * P7 is the PPE return path into the GSW, not a Linux network interface.
+ * Configure that path before enabling any physical ingress TPF.
+ */
+void ralink_gsw_ppe_enable(struct ralink_gsw *gsw, bool enable)
+{
+	u8 ppe = gsw->ppe_port;
+	int port;
+
+	if (!enable) {
+		for (port = 0; port < RALINK_GSW_NUM_PORTS; port++)
+			ralink_gsw_w32(gsw, RALINK_GSW_TPF(port), 0);
+
+		ralink_gsw_rmw(gsw, RALINK_GSW_PFC, RALINK_PFC_PPE_EN, 0);
+		ralink_gsw_rmw(gsw, RALINK_GSW_PCR(ppe),
+			       RALINK_PCR_PORT_MATRIX, 0);
+		ralink_gsw_rmw(gsw, RALINK_GSW_SSC(ppe), GENMASK(15, 0), 0);
+		ralink_gsw_pmcr_write_link(gsw, ppe, false, SPEED_UNKNOWN,
+					   DUPLEX_UNKNOWN, false, false);
+		/* Flush posted writes before the FOE table can be released. */
+		ralink_gsw_r32(gsw, RALINK_GSW_PFC);
+		return;
+	}
+
+	ralink_gsw_rmw(gsw, RALINK_GSW_PCR(ppe),
+		       RALINK_PCR_EG_TAG | RALINK_PCR_PORT_MATRIX |
+		       RALINK_PCR_PORT_VLAN,
+		       FIELD_PREP(RALINK_PCR_EG_TAG, RALINK_PCR_EG_UNTAGGED) |
+		       FIELD_PREP(RALINK_PCR_PORT_MATRIX,
+				  gsw->user_port_mask | BIT(gsw->cpu_port)) |
+		       FIELD_PREP(RALINK_PCR_PORT_VLAN,
+				  RALINK_PORT_FALLBACK_MODE));
+	ralink_gsw_rmw(gsw, RALINK_GSW_PVC(ppe),
+		       RALINK_PVC_VLAN_ATTR | RALINK_PVC_EG_TAG |
+		       RALINK_PVC_PORT_SPEC_TAG | RALINK_PVC_ACCEPT_FRAME |
+		       RALINK_PVC_FORCE_PVID,
+		       FIELD_PREP(RALINK_PVC_VLAN_ATTR,
+				  RALINK_PVC_VLAN_ATTR_USER) |
+		       FIELD_PREP(RALINK_PVC_EG_TAG,
+				  RALINK_PVC_EG_TAG_CONSISTENT));
+	ralink_gsw_rmw(gsw, RALINK_GSW_PPBV1(ppe), RALINK_PPBV1_PVID, 0);
+	ralink_gsw_rmw(gsw, RALINK_GSW_SSC(ppe), GENMASK(15, 0),
+		       GENMASK(15, 0));
+
+	ralink_gsw_port_force_link(gsw, ppe, SPEED_1000, true);
+	ralink_gsw_rmw(gsw, RALINK_GSW_PFC,
+		       RALINK_PFC_PPE_PORT | RALINK_PFC_PPE_EN,
+		       FIELD_PREP(RALINK_PFC_PPE_PORT, ppe) |
+		       RALINK_PFC_PPE_EN);
+
+	for (port = 0; port < RALINK_GSW_NUM_PORTS; port++)
+		if (gsw->user_port_mask & BIT(port))
+			ralink_gsw_w32(gsw, RALINK_GSW_TPF(port),
+				      RALINK_TPF_IPV4_PPE_MASK);
 }
 
 static void ralink_gsw_setup_control_frames(struct ralink_gsw *gsw)
@@ -672,15 +729,15 @@ static int ralink_gsw_hw_init(struct ralink_gsw *gsw)
 	/* setup special handling to control frames */
 	ralink_gsw_setup_control_frames(gsw);
 
+	/* MT7620 ECO 5+ requires a longer PPE-to-switch IPG (80 ns). */
+	if (mt7620_get_eco() >= 5)
+		ralink_gsw_rmw(gsw, RALINK_GSW_GPC2,
+			       RALINK_GPC2_FE2SW_IPG,
+			       FIELD_PREP(RALINK_GPC2_FE2SW_IPG, 8));
+
 	/* Quiesce and isolate all MACs before restarting the PHYs. */
 	ralink_gsw_setup_standalone(gsw);
 	ralink_gsw_setup_ephy_visibility(gsw);
-
-	/* FIXME*/
-	ralink_gsw_rmw(gsw, RALINK_GSW_CPC,
-	       RALINK_CPC_FE_XFC |
-	       RALINK_CPC_WAN_XFC |
-	       RALINK_CPC_FEQUE_XFC, 0);
 
 	return 0;
 }

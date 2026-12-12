@@ -63,21 +63,9 @@ struct ralink_gsw_switchdev {
 static bool ralink_gsw_port_dev_check(struct ralink_fe_priv *fe,
 				      const struct net_device *ndev)
 {
-	unsigned int id;
+	struct ralink_port *port = ralink_fe_find_port(fe, ndev);
 
-	if (ndev->dev.parent != fe->dev)
-		return false;
-
-	/* Compare private pointers without dereferencing foreign netdevs. */
-	for (id = 0; id < ARRAY_SIZE(fe->ports); id++) {
-		if (!(fe->gsw->user_port_mask & BIT(id)))
-			continue;
-
-		if (READ_ONCE(fe->ports[id]) == netdev_priv(ndev))
-			return true;
-	}
-
-	return false;
+	return port && (fe->gsw->user_port_mask & BIT(port->id));
 }
 
 static void ralink_gsw_port_set_matrix(struct ralink_gsw *gsw, int port,
@@ -334,11 +322,12 @@ ralink_gsw_port_set_vlan_mode(struct ralink_gsw_switchdev *swdev, int port,
 			      bool vlan_filtering)
 {
 	struct ralink_gsw *gsw = swdev->fe->gsw;
+	struct ralink_gsw_bridge_port *p = &swdev->ports[port];
 	u32 pcr, pvc;
 	u16 pvid;
 
 	if (vlan_filtering) {
-		pvid = swdev->ports[port].pvid;
+		pvid = p->pvid;
 
 		pcr = FIELD_PREP(RALINK_PCR_EG_TAG,
 				 RALINK_PCR_EG_UNTAGGED) |
@@ -353,12 +342,13 @@ ralink_gsw_port_set_vlan_mode(struct ralink_gsw_switchdev *swdev, int port,
 				 pvid ? RALINK_PVC_ACCEPT_ALL :
 					RALINK_PVC_ACCEPT_TAGGED);
 	} else {
-		pvid = swdev->internal_vid[swdev->ports[port].fid];
+		pvid = p->bridge ? swdev->internal_vid[p->fid] : 0;
 
 		pcr = FIELD_PREP(RALINK_PCR_EG_TAG,
 				 RALINK_PCR_EG_TAGGED) |
 		      FIELD_PREP(RALINK_PCR_PORT_VLAN,
-				 RALINK_PORT_FALLBACK_MODE);
+				 p->bridge ? RALINK_PORT_FALLBACK_MODE :
+					     RALINK_PORT_MATRIX_MODE);
 
 		pvc = FIELD_PREP(RALINK_PVC_VLAN_ATTR,
 				 RALINK_PVC_VLAN_ATTR_TRANSPARENT) |

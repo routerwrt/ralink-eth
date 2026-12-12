@@ -152,6 +152,7 @@ struct net_device;
 #define RALINK_CPC_SW2FE_IPG		GENMASK(7, 0)
 #define RALINK_GSW_GPC1			0x7014
 #define RALINK_GSW_GPC2			0x701c
+#define RALINK_GPC2_FE2SW_IPG		GENMASK(31, 24)
 #define RALINK_GPC1_PHY_DIS		GENMASK(28, 24)
 #define RALINK_GPC1_PHY_BASE		GENMASK(20, 16)
 
@@ -387,7 +388,12 @@ void ralink_gsw_rmw(struct ralink_gsw *gsw, u32 reg, u32 mask, u32 set);
 
 #if IS_ENABLED(CONFIG_RALINK_FE_GSW)
 int ralink_gsw_init(struct ralink_fe_priv *priv);
+void ralink_gsw_ppe_enable(struct ralink_gsw *gsw, bool enable);
 #else
+static inline void ralink_gsw_ppe_enable(struct ralink_gsw *gsw, bool enable)
+{
+}
+
 static inline int ralink_gsw_init(struct ralink_fe_priv *priv)
 {
 	return -ENODEV;

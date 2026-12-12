@@ -189,15 +189,15 @@ ra_ppe_v1_resolve_output(struct ra_ppe *ppe,
 			 const struct ra_flow_data *data,
 			 struct ra_ppe_v1_output *out)
 {
-#if IS_ENABLED(CONFIG_NET_DSA)
+#if IS_REACHABLE(CONFIG_NET_DSA)
 	struct dsa_port *dp;
 	struct net_device *br;
 #endif
 
-#if IS_ENABLED(CONFIG_NET_DSA)
+#if IS_REACHABLE(CONFIG_NET_DSA)
 	dp = dsa_port_from_netdev(data->out_dev);
 	if (!IS_ERR(dp)) {
-		if (!dp->cpu_dp || !dp->cpu_dp->tag_ops ||
+		if (!data->out_port || !dp->cpu_dp || !dp->cpu_dp->tag_ops ||
 		    dp->cpu_dp->tag_ops->proto != DSA_TAG_PROTO_RALINK_8021Q)
 			return -EOPNOTSUPP;
 
@@ -260,12 +260,13 @@ ra_ppe_v1_resolve_output(struct ra_ppe *ppe,
 #endif
 
 	/*
-	 * Non-DSA output must be the FE netdev itself.
+	 * Native GMACs use one-based hardware destination port numbers.
 	 */
-	if (data->out_dev != ppe->fe->ndev)
+	if (!data->out_port || !ppe->fe->soc->num_gmacs ||
+	    ppe->fe->gsw)
 		return -EOPNOTSUPP;
 
-	out->dp = 1;
+	out->dp = data->out_port->sp;
 
 	/*
 	 * Translate logical flower VLAN operations directly into
@@ -450,7 +451,8 @@ ra_ppe_v1_flow_remove(struct ra_ppe *ppe,
 }
 
 static bool
-ra_ppe_v1_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive)
+ra_ppe_v1_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive,
+			 const struct ralink_port *port)
 {
 	struct ra_ppe_v1_flow_entry *v1_entry;
 	struct ra_ppe_v1_foe_entry *hw_entry;
@@ -522,6 +524,13 @@ ra_ppe_v1_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive)
 	}
 
 	/*
+	 * A rate-reach notification must come from the authorized ingress.
+	 * This validates promotion, not subsequent hardware tuple matches.
+	 */
+	if (!ra_ppe_flow_can_bind(ppe, entry, port))
+		goto out_unlock;
+
+	/*
 	 * If software remembers a different FOE slot, treat that association
 	 * as active only while the old slot remains a matching BIND.
 	 *
@@ -549,23 +558,6 @@ ra_ppe_v1_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive)
 	bind.ipv4.dip = hw_entry->ipv4.dip;
 	bind.ipv4.sport = hw_entry->ipv4.sport;
 	bind.ipv4.dport = hw_entry->ipv4.dport;
-
-	/*
-	 * Better flow spreading, similar to the DSA driver's TX queue
-	 * distribution. Flow offload bypasses netdev TX queue selection,
-	 * so derive a stable CoS class from the actual FOE slot. Only
-	 * update PCP for DSA tag8021q as marked with PCP 7
-	 */
-	if (ppe->ralink_dsa) { // &&
-//			(bind.ipv4.vlan1 & VLAN_PRIO_MASK) ==
-//			(7 << VLAN_PRIO_SHIFT)) {
-//		u16 pcp = (foe & 3) << 1;
-		u16 pcp = 7; // testing
-		pr_info("bind foe: %d pcp 7\n", foe);
-
-		bind.ipv4.vlan1 &= ~VLAN_PRIO_MASK;
-		bind.ipv4.vlan1 |= pcp << VLAN_PRIO_SHIFT;
-	}
 
 	/*
 	 * ppe->lock remains held, so the learned slot cannot be cleared or

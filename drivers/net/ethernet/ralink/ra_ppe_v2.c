@@ -154,35 +154,13 @@ ra_ppe_v2_config_table(struct ra_ppe *ppe,
 	      RA_PPE_V2_TB_UDP_AGE_EN |
 	      RA_PPE_V2_TB_FIN_AGE_EN |
 	      FIELD_PREP(RA_PPE_V2_TB_KA_CFG,
-			 RA_PPE_V2_KA_UC_OLD_HDR) |
+			 RA_PPE_V2_KA_DUP_OLD_HDR) |
 	      FIELD_PREP(RA_PPE_V2_TB_HASH_MODE,
 			 RA_PPE_V2_HASH_MODE_1);
 
 	ra_ppe_w32(ppe, RA_V2_REG_PPE_TB_CFG, val);
 	ra_ppe_w32(ppe, RA_V2_REG_PPE_HASH_SEED,
 		   RA_PPE_V2_HASH_SEED);
-}
-
-static void ra_ppe_v2_config_flow(struct ra_ppe *ppe)
-{
-	u32 mask, val;
-
-	/*
-	 * Initial scope:
-	 *
-	 *   - unicast FOE lookup
-	 *   - IPv4 HNAPT/NAT
-	 *
-	 * Do not enable broadcast, multicast or IPv6 processing until the
-	 * basic IPv4 datapath is proven.
-	 */
-	mask = RA_PPE_V2_FUC_FOE |
-	       RA_PPE_V2_IPV4_NAT_EN |
-	       RA_PPE_V2_IPV4_NAPT_EN;
-
-	val = mask;
-
-	ra_ppe_m32(ppe, RA_V2_REG_PPE_FLOW_CFG, mask, val);
 }
 
 static void ra_ppe_v2_config_fp_bmap(struct ra_ppe *ppe)
@@ -243,18 +221,12 @@ static void ra_ppe_v2_enable_flows(struct ra_ppe *ppe)
 {
 	u32 val;
 
-	val = RA_PPE_V2_FBC_FOE |
-	      RA_PPE_V2_FMC_FOE |
-	      RA_PPE_V2_FUC_FOE |
-	      RA_PPE_V2_IPV6_3T_ROUTE_EN |
-	      RA_PPE_V2_IPV6_5T_ROUTE_EN |
-	      RA_PPE_V2_IPV6_6RD_EN |
+	/* Enable only the IPv4 unicast modes used during bring-up. */
+	val = RA_PPE_V2_FUC_FOE |
 	      RA_PPE_V2_IPV4_NAT_EN |
-	      RA_PPE_V2_IPV4_NAPT_EN |
-	      RA_PPE_V2_IPV4_DSLITE_EN;
+	      RA_PPE_V2_IPV4_NAPT_EN;
 
 	ra_ppe_w32(ppe, RA_V2_REG_PPE_FLOW_CFG, val);
-
 }
 
 static void ra_ppe_v2_disable_flows(struct ra_ppe *ppe)

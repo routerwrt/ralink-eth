@@ -924,6 +924,10 @@ static void ralink_fe_setup_netdev(struct net_device *ndev,
 
 	ndev->features = ndev->hw_features;
 	ndev->vlan_features = ndev->hw_features;
+	if (priv->ppe) {
+		ndev->hw_features |= NETIF_F_HW_TC;
+		ndev->features |= NETIF_F_HW_TC;
+	}
 
 	ndev->max_mtu = RALINK_FE_MAX_DMA_LEN - VLAN_ETH_HLEN;
 	ndev->netdev_ops = &ralink_fe_netdev_ops;
@@ -1061,11 +1065,25 @@ static int ralink_fe_start(struct ralink_fe_priv *priv)
 
 	writel(0xffffffff, priv->int_status);
 
+	if (IS_ENABLED(CONFIG_RALINK_FE_PPE) && priv->ppe) {
+		err = ra_ppe_start(priv->ppe);
+		if (err)
+			goto err_napi;
+
+		if (priv->gsw)
+			ralink_gsw_ppe_enable(priv->gsw, true);
+	}
+
 	ralink_fe_dma_enable(priv);
 	ralink_fe_irq_enable(priv, priv->irq_mask_all);
 
 	return 0;
 
+err_napi:
+	if (IS_ENABLED(CONFIG_RALINK_FE_PPE))
+		ra_ppe_stop(priv->ppe);
+	napi_disable(&priv->rx_napi_all);
+	napi_disable(&priv->tx_napi_all);
 err_release_rings:
 	ralink_fe_rings_release(priv);
 
@@ -1090,6 +1108,9 @@ static void ralink_fe_bql_reset(struct ralink_fe_priv *priv)
 
 static void ralink_fe_stop(struct ralink_fe_priv *priv)
 {
+	if (IS_ENABLED(CONFIG_RALINK_FE_PPE) && priv->ppe && priv->gsw)
+		ralink_gsw_ppe_enable(priv->gsw, false);
+
 	ralink_fe_irq_disable(priv, priv->irq_mask_all);
 
 	synchronize_irq(priv->irq);
@@ -1099,6 +1120,9 @@ static void ralink_fe_stop(struct ralink_fe_priv *priv)
 
 	cancel_work_sync(&priv->dim.rx.core.work);
 	cancel_work_sync(&priv->dim.tx.core.work);
+
+	if (IS_ENABLED(CONFIG_RALINK_FE_PPE) && priv->ppe)
+		ra_ppe_stop(priv->ppe);
 
 	if (ralink_fe_dma_disable(priv)) {
 		dev_err(priv->dev, "DMA did not stop cleanly\n");
@@ -1249,9 +1273,11 @@ static int ralink_fe_setup_tc(struct net_device *dev,
 
 	switch (type) {
 	case TC_SETUP_BLOCK:
-		return ralink_fe_tc_setup_block(priv->ppe, dev, type_data);
+		if (IS_ENABLED(CONFIG_RALINK_FE_PPE_V1) && !priv->rx4_v2)
+			return ralink_fe_tc_setup_block(priv->ppe, dev, type_data);
+		return -EOPNOTSUPP;
 	case TC_SETUP_FT:
-		return ra_ppe_setup_tc(priv->ppe, dev, type_data);
+		return ra_ppe_setup_tc(priv->ppe, type_data);
 	default:
 		return -EOPNOTSUPP;
 	}
@@ -1339,6 +1365,8 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q)
 	struct page *page;
 	dma_addr_t dma;
 	u32 rxinfo2, rxinfo4, len;
+	u16 foe = U16_MAX;
+	u8 reason = 0;
 	int ret = 0;
 	u8 sp;
 
@@ -1349,6 +1377,33 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q)
 	dma_rmb();
 	rxinfo4 = READ_ONCE(d->info4);
 	len = RX2_DMA_SDL0_GET(rxinfo2);
+
+	if (IS_ENABLED(CONFIG_RALINK_FE_PPE) && priv->ppe) {
+		if (priv->rx4_v2) {
+			reason = RX4_V2_REASON_GET(rxinfo4);
+			foe = RX4_V2_FOE_GET(rxinfo4);
+			if (foe == RX4_V2_PPE_ENTRY_INVALID)
+				foe = U16_MAX;
+		} else {
+			reason = RX4_V1_AI_GET(rxinfo4);
+			if (rxinfo4 & RX4_V1_FVLD)
+				foe = RX4_V1_FOE_GET(rxinfo4);
+		}
+
+		/*
+		 * Keepalives are synthetic notifications and may carry a CPU
+		 * source port, not the original physical ingress.
+		 */
+		if (reason == priv->ppe_reason_keepalive ||
+		    (priv->ppe_reason_keepalive_alt &&
+		     reason == priv->ppe_reason_keepalive_alt)) {
+			if (foe != U16_MAX)
+				ra_ppe_offload_check(priv->ppe, foe, true, NULL);
+			page = b->page;
+			dma = b->dma;
+			goto rx_rearm;
+		}
+	}
 
 	/* Resolve the receiving port. */
 	if (priv->rx4_sp_valid) {
@@ -1368,6 +1423,11 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q)
 		dma = b->dma;
 		goto rx_rearm;
 	}
+
+	/* The rate-reach packet itself still follows the normal RX path. */
+	if (IS_ENABLED(CONFIG_RALINK_FE_PPE) && priv->ppe &&
+	    foe != U16_MAX && reason == priv->ppe_reason_unbind_rate)
+		ra_ppe_offload_check(priv->ppe, foe, false, port);
 
 	page = page_pool_dev_alloc_pages(ring->pp);
 	if (unlikely(!page)) {
@@ -2036,8 +2096,10 @@ ralink_fe_ppe_init(struct ralink_fe_priv *priv,
 	priv->ppe->ops = ops;
 
 	err = ra_ppe_init(priv);
-	if (err)
+	if (err) {
+		priv->ppe = NULL;
 		return err;
+	}
 
 	/* Per-port HW_TC advertisement belongs to frontend registration. */
 	/*
@@ -2142,10 +2204,11 @@ static int ralink_fe_hw_init(struct platform_device *pdev,
 			FE_COS_PORT_QUEUE(1, 0) |
 			FE_COS_PORT_QUEUE(2, 1));
 
-	ralink_fe_gdma_init(priv, priv->soc->gdma1_regs);
-	ralink_fe_gdma_init(priv, priv->soc->gdma2_regs);
+//	ralink_fe_gdma_init(priv, priv->soc->gdma1_regs);
+//	ralink_fe_gdma_init(priv, priv->soc->gdma2_regs);
 
-	ralink_fe_sdm_init(priv);
+//	ralink_fe_sdm_init(priv);
+
 	ralink_fe_setup_rx_csum_ctrl(priv);
 
 	return 0;
@@ -2198,6 +2261,27 @@ ralink_fe_get_ppe_match(struct ralink_fe_priv *priv,
 	}
 
 	return NULL;
+}
+
+static int ralink_fe_ppe_probe(struct ralink_fe_priv *priv)
+{
+	const struct ra_ppe_match_data *data;
+	const struct of_device_id *match;
+	struct device_node *np = NULL;
+
+	match = ralink_fe_get_ppe_match(priv, &np);
+	if (!match)
+		return 0;
+
+	data = match->data;
+	of_node_put(np);
+
+	/* An optional PPE child must correspond to a supported generation. */
+	if (!priv->soc->foe_entries ||
+	    priv->rx4_v2 != (data == &ra_ppe_v2_data))
+		return -EINVAL;
+
+	return ralink_fe_ppe_init(priv, data->ops);
 }
 #endif
 
@@ -2342,6 +2426,13 @@ static int ralink_fe_probe(struct platform_device *pdev)
 		goto err_dim;
 	}
 
+	/* Allocate PPE before exposing per-port ndo_setup_tc callbacks. */
+#if IS_ENABLED(CONFIG_RALINK_FE_PPE)
+	err = ralink_fe_ppe_probe(priv);
+	if (err)
+		goto err_irq;
+#endif
+
 	/* Initialize frontend and register physical netdevs. */
 	err = soc->init(priv);
 	if (err)
@@ -2354,6 +2445,10 @@ static int ralink_fe_probe(struct platform_device *pdev)
 
 err_irq:
 	ralink_fe_unregister_ports(priv);
+	if (IS_ENABLED(CONFIG_RALINK_FE_PPE)) {
+		ra_ppe_deinit(priv->ppe);
+		priv->ppe = NULL;
+	}
 	devm_free_irq(dev, priv->irq, priv);
 
 err_dim:
@@ -2378,6 +2473,10 @@ static void ralink_fe_remove(struct platform_device *pdev)
 	struct ralink_fe_priv *priv = platform_get_drvdata(pdev);
 
 	ralink_fe_unregister_ports(priv);
+	if (IS_ENABLED(CONFIG_RALINK_FE_PPE)) {
+		ra_ppe_deinit(priv->ppe);
+		priv->ppe = NULL;
+	}
 
 	devm_free_irq(priv->dev, priv->irq, priv);
 
@@ -2615,7 +2714,7 @@ static const struct ralink_fe_soc_data mt7620_data = {
 	.pdma_sched_regs = &pdmav2_sched_regs,
 	.cdm_regs   = &mt7620_cdm_regs,
 	.gdma1_regs = &mt7620_gdma_regs,
-	.gdma2_regs = &mt7620_gdma2_regs,
+//	.gdma2_regs = &mt7620_gdma2_regs,
 
 	.txqs = 1,
 	.rxqs = 1,
