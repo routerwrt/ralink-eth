@@ -603,10 +603,16 @@ ralink_fe_tx_prepare_vlan(struct ralink_fe_priv *priv, struct sk_buff **pskb,
 	return *pskb ? 0 : -ENOMEM;
 }
 
+static inline const struct ralink_tx_queue *
+ralink_port_tx_queue(struct ralink_port *port, unsigned int qid)
+{
+	return &port->tx_profiles[READ_ONCE(port->tx_profile)][qid];
+}
+
 static inline unsigned int
 ralink_port_tx_ring(struct ralink_port *port, unsigned int qid)
 {
-	return qid % port->fe->txqs;
+	return ralink_port_tx_queue(port, qid)->ring;
 }
 
 /* Called with ring->lock held. Stop every logical queue feeding it. */
@@ -683,7 +689,8 @@ static netdev_tx_t
 ralink_fe_tx_xmit_sg(struct ralink_port *port,
 		 struct ralink_fe_tx_ring *ring,
 		 struct netdev_queue *txq,
-		 struct sk_buff *skb, int q, u32 txinfo, u16 ref, u8 owner)
+		 struct sk_buff *skb, int q, u32 txinfo, u32 base_info,
+		 u16 ref, u8 owner)
 {
 	struct ralink_fe_priv *priv = port->fe;
 	struct skb_shared_info *shinfo = skb_shinfo(skb);
@@ -699,7 +706,7 @@ ralink_fe_tx_xmit_sg(struct ralink_port *port,
 
 	/* TSO, checksum and VLAN insertion describe the first descriptor. */
 	if (txinfo & TX4_DMA_TSO)
-		cont_info = port->tx_info;
+		cont_info = base_info;
 
 	/*
 	 * PDMA supports scatter-gather TX. Each descriptor carries up to
@@ -815,11 +822,13 @@ static netdev_tx_t ralink_fe_start_xmit(struct sk_buff *skb,
 	struct ralink_port *port = netdev_priv(ndev);
 	struct ralink_fe_priv *priv = port->fe;
 	unsigned int qid = skb_get_queue_mapping(skb);
-	unsigned int q = ralink_port_tx_ring(port, qid);
+	const struct ralink_tx_queue *queue = ralink_port_tx_queue(port, qid);
+	u32 base_info = queue->info4;
+	unsigned int q = queue->ring;
 	struct ralink_fe_tx_ring *ring = &priv->tx_ring[q];
 	struct netdev_queue *txq = netdev_get_tx_queue(ndev, qid);
 	unsigned int needed;
-	u32 txinfo = port->tx_info;
+	u32 txinfo = base_info;
 	u16 ref = 0;
 	u8 owner = port->id * RALINK_MAX_TX_QUEUES + qid;
 	netdev_tx_t ret = NETDEV_TX_OK;
@@ -840,9 +849,6 @@ static netdev_tx_t ralink_fe_start_xmit(struct sk_buff *skb,
 
 	if (skb->ip_summed == CHECKSUM_PARTIAL)
 		txinfo |= TX4_DMA_ICO | TX4_DMA_UCO | TX4_DMA_TCO;
-
-	if (priv->soc->tx4_port == RA_TX4_PNQN)
-		txinfo |= TX4_DMA_QN(qid & 3);
 
 	if (skb_put_padto(skb, ETH_ZLEN)) {
 		skb = NULL;
@@ -876,7 +882,7 @@ static netdev_tx_t ralink_fe_start_xmit(struct sk_buff *skb,
 					       txinfo, ref, owner);
 	else
 		kick = ralink_fe_tx_xmit_sg(port, ring, txq, skb, q,
-					   txinfo, ref, owner);
+					   txinfo, base_info, ref, owner);
 
 	if (ralink_fe_tx_avail(ring) < RALINK_FE_TX_STOP_RESERVE) {
 		ralink_fe_tx_stop_queues(priv, q);
@@ -2204,10 +2210,9 @@ static int ralink_fe_hw_init(struct platform_device *pdev,
 			FE_COS_PORT_QUEUE(1, 0) |
 			FE_COS_PORT_QUEUE(2, 1));
 
-//	ralink_fe_gdma_init(priv, priv->soc->gdma1_regs);
-//	ralink_fe_gdma_init(priv, priv->soc->gdma2_regs);
-
-//	ralink_fe_sdm_init(priv);
+	ralink_fe_gdma_init(priv, priv->soc->gdma1_regs);
+	ralink_fe_gdma_init(priv, priv->soc->gdma2_regs);
+	ralink_fe_sdm_init(priv);
 
 	ralink_fe_setup_rx_csum_ctrl(priv);
 
@@ -2592,15 +2597,15 @@ static const struct ralink_fe_soc_data rt2880_data = {
 	.cdm_regs   = &cdm_v1_regs,
 	.gdma1_regs = &gdma1_v1_regs,
 	.gdma2_regs = &gdma2_v1_regs,
+
 	.init = ralink_gmac_init,
 	.num_gmacs = 1,
-	/* set txq to 1 for testing */
 	.txqs = 1,
 	.rxqs = 1,
 
 	.tx4_port = RA_TX4_PNQN,
 	.vlan_id_base = 0xa8,
-	/* RT305x GDM: enable checksum verification */
+	/* GDM: enable checksum verification */
 	.rx_csum_ctrl = 0x0020,
 	.rx_csum_ctrl_set = GDM_ICS_EN | GDM_TCS_EN | GDM_UCS_EN,
 	/* BC / MC /UC to CPU */
@@ -2630,7 +2635,7 @@ static const struct ralink_fe_soc_data rt305x_data = {
 
 	.tx4_port = RA_TX4_PNQN,
 	.vlan_id_base = 0xa8,
-	/* RT305x GDM: enable checksum verification */
+	/* GDM: enable checksum verification */
 	.rx_csum_ctrl = 0x0020,
 	.rx_csum_ctrl_set = GDM_ICS_EN | GDM_TCS_EN | GDM_UCS_EN,
 	/* BC / MC /UC to CPU */
@@ -2654,15 +2659,16 @@ static const struct ralink_fe_soc_data rt3883_data = {
 	.cdm_regs   = &cdm_v1_regs,
 	.gdma1_regs = &gdma1_v1_regs,
 	.gdma2_regs = &gdma2_v1_regs,
-	.num_gmacs = 2,
 
-	.txqs = 4,
+	.init = ralink_gmac_init,
+	.num_gmacs = 2,
+	.txqs = 2,
 	.rxqs = 1,
 
 	.rx4_sp_valid = true,
 	.tx4_port = RA_TX4_PNQN,
 	.vlan_id_base = 0xa8,
-	/* RT305x GDM: enable checksum verification */
+	/* GDM: enable checksum verification */
 	.rx_csum_ctrl = 0x0020,
 	.rx_csum_ctrl_set = GDM_ICS_EN | GDM_TCS_EN | GDM_UCS_EN,
 	/* BC / MC /UC to CPU */
@@ -2714,10 +2720,10 @@ static const struct ralink_fe_soc_data mt7620_data = {
 	.pdma_sched_regs = &pdmav2_sched_regs,
 	.cdm_regs   = &mt7620_cdm_regs,
 	.gdma1_regs = &mt7620_gdma_regs,
-//	.gdma2_regs = &mt7620_gdma2_regs,
+	.gdma2_regs = &mt7620_gdma2_regs,
 
-	.txqs = 1,
-	.rxqs = 1,
+	.txqs = 4,
+	.rxqs = 2,
 
 	.rx4_v2 = true,
 	.rx4_sp_valid = true,

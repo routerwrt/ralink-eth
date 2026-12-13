@@ -999,7 +999,6 @@ static int ralink_gsw_bridge_join(struct ralink_gsw_switchdev *swdev,
 	struct ralink_gsw *gsw = swdev->fe->gsw;
 	u16 proto;
 	int err, fid;
-	u32 val;
 
 	if (swdev->table_failed)
 		return -EIO;
@@ -1061,9 +1060,9 @@ static int ralink_gsw_bridge_join(struct ralink_gsw_switchdev *swdev,
 
 	ralink_gsw_port_stp_state_set(gsw, port->id, p->stp_state);
 	ralink_gsw_update_port_matrices(swdev);
-	ralink_fe_port_set_queues(port, true);
 
-	netdev_dbg(port->ndev, "GSW bridge join %s\n", bridge->name);
+	WRITE_ONCE(port->tx_profile, RA_TX_BRIDGED);
+	ralink_fe_port_set_queues(port, true);
 
 	return 0;
 }
@@ -1073,12 +1072,9 @@ static void ralink_gsw_bridge_leave(struct ralink_gsw_switchdev *swdev,
 {
 	struct ralink_gsw_bridge_port *p = &swdev->ports[port->id];
 	struct ralink_gsw *gsw = swdev->fe->gsw;
-	u32 val;
 
 	if (!p->bridge)
 		return;
-
-	netdev_dbg(port->ndev, "GSW bridge leave %s\n", p->bridge->name);
 
 	/* Stop autonomous forwarding before removing the hardware domain. */
 	ralink_gsw_port_set_learning(gsw, port->id, false);
@@ -1094,6 +1090,10 @@ static void ralink_gsw_bridge_leave(struct ralink_gsw_switchdev *swdev,
 	ralink_gsw_fdb_leave(swdev, port->id);
 	ralink_gsw_port_vlan_flush(swdev, port->id);
 	memset(p, 0, sizeof(*p));
+
+	WRITE_ONCE(port->tx_profile, RA_TX_STANDALONE);
+	ralink_fe_port_set_queues(port, false);
+
 	if (swdev->table_failed)
 		return;
 
@@ -1102,7 +1102,6 @@ static void ralink_gsw_bridge_leave(struct ralink_gsw_switchdev *swdev,
 	ralink_gsw_update_port_matrices(swdev);
 	p->stp_state = BR_STATE_FORWARDING;
 	ralink_gsw_port_stp_state_set(gsw, port->id, p->stp_state);
-	ralink_fe_port_set_queues(port, false);
 }
 
 static int ralink_gsw_netdevice_event(struct notifier_block *nb,
@@ -1502,7 +1501,6 @@ static int ralink_gsw_switchdev_blocking_event(struct notifier_block *nb,
 			if (err)
 				return notifier_from_errno(err);
 		}
-		netdev_dbg(ndev, "GSW STP state %u\n", p->stp_state);
 		break;
 	}
 	case SWITCHDEV_ATTR_ID_PORT_PRE_BRIDGE_FLAGS:

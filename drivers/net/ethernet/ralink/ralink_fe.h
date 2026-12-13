@@ -452,6 +452,17 @@ struct ralink_tx_completed {
 	u32 bytes;
 };
 
+enum ralink_tx_profile {
+	RA_TX_STANDALONE,
+	RA_TX_BRIDGED,
+	RA_TX_PROFILES,
+};
+
+struct ralink_tx_queue {
+	u32 info4;
+	u8 ring;
+};
+
 struct ralink_port {
 	struct ralink_fe_priv *fe;
 	struct net_device *ndev;
@@ -463,7 +474,8 @@ struct ralink_port {
 	phy_interface_t interface;
 
 	bool active;
-	u32 tx_info;
+	const struct ralink_tx_queue *tx_profiles[RA_TX_PROFILES];
+	u8 tx_profile;
 #if IS_ENABLED(CONFIG_RALINK_GSW_SWITCHDEV)
 	bool offload_fwd_mark;
 #endif

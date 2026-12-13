@@ -557,7 +557,7 @@ static void ralink_gsw_setup_standalone(struct ralink_gsw *gsw)
 
 	for (port = 0; port < RALINK_GSW_NUM_PORTS; port++) {
 		u32 matrix = 0, pvc = 0;
-		u32 mode = RALINK_PORT_FALLBACK_MODE;
+		u32 mode = RALINK_PORT_MATRIX_MODE;
 
 		ralink_gsw_w32(gsw, RALINK_GSW_TPF(port), 0);
 		ralink_gsw_rmw(gsw, RALINK_GSW_PSC(port),
@@ -565,6 +565,7 @@ static void ralink_gsw_setup_standalone(struct ralink_gsw *gsw)
 
 		if (port == gsw->cpu_port) {
 			matrix = gsw->user_port_mask;
+			mode = RALINK_PORT_FALLBACK_MODE;
 			pvc = FIELD_PREP(RALINK_PVC_VLAN_ATTR,
 					 RALINK_PVC_VLAN_ATTR_USER) |
 			      FIELD_PREP(RALINK_PVC_EG_TAG,
@@ -578,7 +579,6 @@ static void ralink_gsw_setup_standalone(struct ralink_gsw *gsw)
 
 			if (gsw->user_port_mask & BIT(port))
 				matrix = BIT(gsw->cpu_port);
-				mode = RALINK_PORT_MATRIX_MODE;
 
 			ralink_gsw_pmcr_write_link(gsw, port, false,
 						 SPEED_UNKNOWN, DUPLEX_UNKNOWN,
@@ -742,6 +742,65 @@ static int ralink_gsw_hw_init(struct ralink_gsw *gsw)
 	return 0;
 }
 
+#define RALINK_GSW_TX_QUEUES	4
+
+enum ralink_gsw_tx_profile {
+	GSW_TX_ONE,
+	GSW_TX_TWO_BRIDGED,
+	GSW_TX_FOUR_STANDALONE,
+	GSW_TX_FOUR_BRIDGED,
+	GSW_TX_PROFILE_COUNT,
+};
+
+#define GSW_TXQ(p, q) \
+	{ .info4 = FIELD_PREP_CONST(MT7620_FP_BMAP, BIT(p)), .ring = (q) }
+#define GSW_TX_PROFILE(p, a, b, c, d) \
+	{ GSW_TXQ(p, a), GSW_TXQ(p, b), GSW_TXQ(p, c), GSW_TXQ(p, d) }
+#define GSW_TX_PORT(p) { \
+	[GSW_TX_ONE] = GSW_TX_PROFILE(p, 0, 0, 0, 0), \
+	[GSW_TX_TWO_BRIDGED] = GSW_TX_PROFILE(p, 1, 1, 1, 1), \
+	[GSW_TX_FOUR_STANDALONE] = GSW_TX_PROFILE(p, 0, 0, 1, 1), \
+	[GSW_TX_FOUR_BRIDGED] = GSW_TX_PROFILE(p, 2, 2, 3, 3), \
+}
+
+static const struct ralink_tx_queue
+ralink_gsw_tx_profiles[RALINK_GSW_CPU_PORT][GSW_TX_PROFILE_COUNT]
+		      [RALINK_GSW_TX_QUEUES] = {
+	GSW_TX_PORT(0),
+	GSW_TX_PORT(1),
+	GSW_TX_PORT(2),
+	GSW_TX_PORT(3),
+	GSW_TX_PORT(4),
+	GSW_TX_PORT(5),
+};
+
+static void ralink_gsw_port_tx_init(struct ralink_port *port)
+{
+	const struct ralink_tx_queue (*profiles)[RALINK_GSW_TX_QUEUES];
+	unsigned int standalone, bridged;
+
+	profiles = ralink_gsw_tx_profiles[port->id];
+
+	switch (port->fe->txqs) {
+	case 4:
+		standalone = GSW_TX_FOUR_STANDALONE;
+		bridged = GSW_TX_FOUR_BRIDGED;
+		break;
+	case 2:
+		standalone = GSW_TX_ONE;
+		bridged = GSW_TX_TWO_BRIDGED;
+		break;
+	default:
+		standalone = GSW_TX_ONE;
+		bridged = GSW_TX_ONE;
+		break;
+	}
+
+	port->tx_profiles[RA_TX_STANDALONE] = profiles[standalone];
+	port->tx_profiles[RA_TX_BRIDGED] = profiles[bridged];
+	port->tx_profile = RA_TX_STANDALONE;
+}
+
 static int ralink_gsw_add_port(struct ralink_fe_priv *priv,
 			      struct device_node *np, u32 id)
 {
@@ -751,7 +810,7 @@ static int ralink_gsw_add_port(struct ralink_fe_priv *priv,
 	struct ralink_port *port;
 	const char *label;
 
-	ndev = ralink_fe_alloc_port(priv, np, id, 4);
+	ndev = ralink_fe_alloc_port(priv, np, id, RALINK_GSW_TX_QUEUES);
 	if (IS_ERR(ndev))
 		return PTR_ERR(ndev);
 
@@ -760,7 +819,7 @@ static int ralink_gsw_add_port(struct ralink_fe_priv *priv,
 	port->mac_ops = &ralink_gsw_phylink_mac_ops;
 	/* MT7620 RX SP is the physical port number, including port zero. */
 	port->sp = id;
-	port->tx_info = TX4_DMA_FP(BIT(id));
+	ralink_gsw_port_tx_init(port);
 
 	config = &port->phylink_config;
 	config->mac_capabilities = MAC_10 | MAC_100 |

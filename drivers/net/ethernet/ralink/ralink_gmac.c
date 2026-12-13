@@ -205,6 +205,12 @@ static const struct phylink_mac_ops ralink_gmac_phylink_mac_ops = {
 	.mac_link_up    = ralink_gmac_mac_link_up,
 };
 
+/* One Linux TX queue per GMAC; both profiles use the same DMA ring. */
+static const struct ralink_tx_queue ralink_gmac_tx_profiles[][1] = {
+	{ { .info4 = FIELD_PREP_CONST(TX4_DMA_PN_MASK, 1), .ring = 0 } },
+	{ { .info4 = FIELD_PREP_CONST(TX4_DMA_PN_MASK, 2), .ring = 1 } },
+};
+
 static int ralink_gmac_add_port(struct ralink_fe_priv *priv,
 				   struct device_node *np, u32 id)
 {
@@ -232,8 +238,10 @@ static int ralink_gmac_add_port(struct ralink_fe_priv *priv,
 	 * GMAC IDs are zero-based in software.
 	 * Hardware PN/SP encodings are one-based.
 	 */
-		port->sp = id + 1;
-		port->tx_info = TX4_DMA_PN(id + 1);
+	port->sp = id + 1;
+	port->tx_profiles[RA_TX_STANDALONE] = ralink_gmac_tx_profiles[id];
+	port->tx_profiles[RA_TX_BRIDGED] = ralink_gmac_tx_profiles[id];
+	port->tx_profile = RA_TX_STANDALONE;
 
 	config = &port->phylink_config;
 
