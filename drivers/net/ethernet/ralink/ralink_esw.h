@@ -245,8 +245,9 @@ static inline u32 ralink_esw_tbl_mask(u16 idx, u16 per_reg, u16 width)
 
 
 /*
- * Slots 0..5 permanently address physical ports. The VLAN-aware bridge
- * implementation can own the remaining slots; never recycle a TX slot.
+ * Each populated physical port permanently owns its matching VLAN slot.
+ * Other ESW slots are available to bridge domains. CDM steering VIDs
+ * are fixed independently of the ESW VLAN table.
  */
 #define RALINK_ESW_CPU_PORT          6
 #define RALINK_ESW_TPID_PORT_MASK    0x0007
@@ -275,16 +276,20 @@ struct ralink_esw {
 	u8 cpu_port;
 	u16 cpu_speed;
 	bool passthrough;
+	bool per_vlan_untag;
 #if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
 	struct ralink_esw_switchdev *swdev;
-	/* The RX tag proves the frame entered this hardware domain. */
+	/* Zero: isolated, private VID: unaware, VLAN_N_VID: aware. */
 	u16 bridge_vid[RALINK_ESW_CPU_PORT];
+	/* Active shared slots: VID in low 16 bits, member mask above. */
+	u32 rx_vlan[RALINK_ESW_NUM_VLANS];
+	u8 trunk_ports;
 #endif
 };
 
 void ralink_esw_rmw(struct ralink_esw *esw, u32 reg, u32 mask, u32 set);
 void ralink_esw_vlan_write(struct ralink_esw *esw, int slot, u16 vid,
-			   u8 members);
+			   u8 members, u8 untag);
 void ralink_esw_port_pvid_set(struct ralink_esw *esw, int port, u16 vid);
 
 #if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
@@ -307,13 +312,20 @@ static inline int ralink_esw_switchdev_init(struct ralink_fe_priv *priv)
 int ralink_esw_init(struct ralink_fe_priv *priv);
 struct ralink_port *ralink_esw_rx_port(struct ralink_fe_priv *priv,
 				      struct sk_buff *skb);
+int ralink_esw_tx_prepare(struct ralink_port *port, struct sk_buff **pskb,
+			  u32 *info4);
 #else
 static inline int ralink_esw_init(struct ralink_fe_priv *priv)
 {
 	return -EOPNOTSUPP;
 }
+static inline int ralink_esw_tx_prepare(struct ralink_port *port,
+				       struct sk_buff **pskb, u32 *info4)
+{
+	return -EOPNOTSUPP;
+}
 static inline struct ralink_port *
-ralink_esw_rx_port(struct ralink_fe_priv *priv, struct sk_buff *skb, u8 sp)
+ralink_esw_rx_port(struct ralink_fe_priv *priv, struct sk_buff *skb)
 {
 	return NULL;
 }

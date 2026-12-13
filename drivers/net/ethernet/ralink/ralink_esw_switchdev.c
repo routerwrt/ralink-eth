@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * RT305x ESW bridge, access VLAN and FDB offload.
+ * Ralink ESW bridge, VLAN and FDB offload.
  *
  * The private per-port VLANs are permanent directed TX destinations.
  * Shared VLAN slots describe hardware forwarding domains. The RT305x
- * has per-port egress untagging; trunks retain software bridging.
+ * has per-port egress untagging; newer ESWs have per-VLAN untagging.
  */
-#include <linux/bitmap.h>
 #include <linux/device.h>
 #include <linux/etherdevice.h>
 #include <linux/if_bridge.h>
@@ -25,13 +24,11 @@
 
 struct ralink_esw_bridge_port {
 	struct net_device *bridge;
-	DECLARE_BITMAP(vlans, VLAN_N_VID);
 	u16 pvid;
 	u16 proto;
 	u8 stp_state;
 	bool learning;
 	bool filtering;
-	bool pvid_untagged;
 	bool offloaded;
 };
 
@@ -39,6 +36,7 @@ struct ralink_esw_domain {
 	struct net_device *bridge;
 	u16 vid;
 	u8 members;
+	u8 untag;
 	bool filtering;
 };
 
@@ -59,6 +57,7 @@ struct ralink_esw_switchdev {
 	struct notifier_block blocking_nb;
 	struct notifier_block fdb_nb;
 	struct ralink_esw_bridge_port ports[RALINK_ESW_CPU_PORT];
+	struct ralink_esw_domain vlans[RALINK_ESW_NUM_VLANS];
 	struct ralink_esw_domain domains[RALINK_ESW_NUM_VLANS];
 	struct list_head fdb;
 	struct mutex table_lock;
@@ -86,7 +85,6 @@ struct ralink_esw_fdb_work {
 
 struct ralink_esw_atu_entry {
 	u8 mac[ETH_ALEN];
-	u16 hash;
 	u8 slot;
 	u8 ports;
 	u8 age;
@@ -132,7 +130,6 @@ static int ralink_esw_atu_next(struct ralink_esw *esw,
 	    !(ats & RALINK_ESW_ATS0_R_AGE_FIELD))
 		return 0;
 
-	e->hash = FIELD_GET(RALINK_ESW_ATS0_HASH_ADD_LU, ats);
 	e->slot = FIELD_GET(RALINK_ESW_ATS0_R_VID, ats);
 	e->ports = FIELD_GET(RALINK_ESW_ATS0_R_PORT_MAP, ats);
 	e->age = FIELD_GET(RALINK_ESW_ATS0_R_AGE_FIELD, ats);
@@ -160,8 +157,8 @@ static int ralink_esw_atu_write(struct ralink_esw *esw,
 	if (err)
 		return err;
 
-	val = FIELD_PREP(RALINK_ESW_WMAD0_HASH_ADD_CFG, e->hash) |
-	      FIELD_PREP(RALINK_ESW_WMAD0_W_INDEX, e->slot) |
+	/* HASH_ADD_CFG is read-only; hardware selects the location. */
+	val = FIELD_PREP(RALINK_ESW_WMAD0_W_INDEX, e->slot) |
 	      FIELD_PREP(RALINK_ESW_WMAD0_W_PORT_MAP, e->ports) |
 	      FIELD_PREP(RALINK_ESW_WMAD0_W_AGE_FIELD, e->age) |
 	      RALINK_ESW_WMAD0_W_MAC_CMD;
@@ -219,53 +216,60 @@ static int ralink_esw_atu_flush_slot(struct ralink_esw *esw, u8 slot)
 	return -EIO;
 }
 
-/* The old ESW uses a direct 10-bit MAC hash for software ATU writes. */
+static int ralink_esw_atu_find(struct ralink_esw *esw, u8 slot,
+			       const u8 *mac, struct ralink_esw_atu_entry *e)
+{
+	bool end;
+	int ret, i;
+
+	for (i = 0; i <= RALINK_ESW_ATU_HASH_MASK + 1; i++) {
+		ret = ralink_esw_atu_next(esw, e, !i, &end);
+		if (ret < 0)
+			return ret;
+		if (ret && e->slot == slot && !e->mc &&
+		    ether_addr_equal(e->mac, mac))
+			return 0;
+		if (end)
+			return -ENOENT;
+	}
+
+	return -EIO;
+}
+
 static int ralink_esw_fdb_write(struct ralink_esw *esw, u8 slot,
 			       const u8 *mac, u8 ports, bool add)
 {
 	struct ralink_esw_atu_entry e;
-	u16 hash = ((mac[4] & 3) << 8) | mac[5];
-	bool busy = false, found = false, end;
-	int ret, i;
+	int err;
 
-	/* Never guess a hash if the boot/reset configuration differs. */
-	if (readl_relaxed(esw->base + RALINK_ESW_SGC) &
-	    RALINK_ESW_SGC_ADDR_HASH_ALG)
-		return -EOPNOTSUPP;
-
-	for (i = 0; i <= RALINK_ESW_ATU_HASH_MASK + 1; i++) {
-		ret = ralink_esw_atu_next(esw, &e, !i, &end);
-		if (ret < 0)
-			return ret;
-		if (ret) {
-			if (e.hash == hash)
-				busy = true;
-			if (e.slot == slot && !e.mc &&
-			    ether_addr_equal(e.mac, mac)) {
-				if (!add && (e.age != RALINK_ESW_ATU_AGE_STATIC ||
-					     e.ports != ports))
-					return 0;
-				hash = e.hash;
-				found = true;
-				break;
-			}
-		}
-		if (end)
-			break;
+	if (!add) {
+		err = ralink_esw_atu_find(esw, slot, mac, &e);
+		if (err == -ENOENT)
+			return 0;
+		if (err)
+			return err;
+		if (e.age != RALINK_ESW_ATU_AGE_STATIC || e.ports != ports)
+			return 0;
 	}
-	if (i > RALINK_ESW_ATU_HASH_MASK + 1)
-		return -EIO;
-	if (!found && (!add || busy))
-		return add ? -ENOSPC : 0;
 
-	e.hash = hash;
 	e.slot = slot;
 	e.ports = add ? ports : 0;
 	e.age = add ? RALINK_ESW_ATU_AGE_STATIC : RALINK_ESW_ATU_AGE_INVALID;
 	e.mc = false;
 	ether_addr_copy(e.mac, mac);
+	err = ralink_esw_atu_write(esw, &e);
+	if (err || !add)
+		return err;
 
-	return ralink_esw_atu_write(esw, &e);
+	/* Completion alone does not prove that the requested key exists. */
+	err = ralink_esw_atu_find(esw, slot, mac, &e);
+	if (err == -ENOENT)
+		return -ENOSPC;
+	if (err)
+		return err;
+
+	return e.ports == ports && e.age == RALINK_ESW_ATU_AGE_STATIC ?
+	       0 : -EIO;
 }
 
 static void ralink_esw_port_learning(struct ralink_esw *esw, int id,
@@ -314,7 +318,32 @@ static void ralink_esw_learning_disable(struct ralink_esw *esw)
 		       RALINK_ESW_POC1_DIS_LRNING);
 }
 
-/* All dynamic slots can be disconnected without touching directed TX. */
+/* An old ESW trunk cannot use its directed private VLAN. */
+static void ralink_esw_port_tags(struct ralink_esw *esw, u8 trunks)
+{
+	u8 changed = READ_ONCE(esw->trunk_ports) ^ trunks;
+	int i;
+
+	if (esw->per_vlan_untag || !changed)
+		return;
+
+	WRITE_ONCE(esw->trunk_ports, trunks);
+	for (i = 0; i < RALINK_ESW_CPU_PORT; i++)
+		if (changed & BIT(i))
+			ralink_esw_vlan_write(esw, i, RALINK_ESW_PORT_VID(i),
+					      0, 0);
+
+	ralink_esw_rmw(esw, RALINK_ESW_POC2, RALINK_ESW_POC2_UNTAG_EN,
+		       FIELD_PREP(RALINK_ESW_POC2_UNTAG_EN,
+				  esw->user_port_mask & ~trunks));
+
+	for (i = 0; i < RALINK_ESW_CPU_PORT; i++)
+		if ((changed & ~trunks) & BIT(i))
+			ralink_esw_vlan_write(esw, i, RALINK_ESW_PORT_VID(i),
+					      BIT(i) | BIT(esw->cpu_port), BIT(i));
+}
+
+/* Disconnect shared slots and leave standalone steering available. */
 static void ralink_esw_bridge_fail(struct ralink_esw_switchdev *swdev,
 				   int err)
 {
@@ -325,108 +354,144 @@ static void ralink_esw_bridge_fail(struct ralink_esw_switchdev *swdev,
 		return;
 	swdev->table_failed = true;
 
-	for (i = 0; i < RALINK_ESW_NUM_VLANS; i++)
+	for (i = 0; i < RALINK_ESW_NUM_VLANS; i++) {
+		WRITE_ONCE(esw->rx_vlan[i], 0);
 		if (!(esw->user_port_mask & BIT(i)))
-			ralink_esw_vlan_write(esw, i, 0, 0);
+			ralink_esw_vlan_write(esw, i, 0, 0, 0);
+	}
 
 	for (i = 0; i < RALINK_ESW_CPU_PORT; i++)
 		if (esw->user_port_mask & BIT(i))
 			ralink_esw_port_isolate(esw, i);
 
+	ralink_esw_port_tags(esw, 0);
 	memset(swdev->domains, 0, sizeof(swdev->domains));
 	dev_warn(esw->dev, "ESW table error %d; hardware bridge disabled\n", err);
 }
 
-/*
- * RT305x has one egress tag policy per port. With fixed private TX slots
- * only access VLANs can safely share a hardware forwarding domain.
- * If any port needs a trunk/hybrid, keep the whole bridge in software.
+/* The configured table uses the same slots as the hardware. Private
+ * per-port slots are reserved, even while the port is bridged.
  */
-static bool ralink_esw_bridge_eligible(struct ralink_esw_switchdev *swdev,
-				       struct net_device *bridge)
+static int ralink_esw_vlan_slot(struct ralink_esw_switchdev *swdev,
+				struct net_device *bridge, u16 vid)
+{
+	struct ralink_esw *esw = swdev->fe->esw;
+	int i, free = -ENOSPC;
+
+	for (i = 0; i < RALINK_ESW_NUM_VLANS; i++) {
+		struct ralink_esw_domain *d = &swdev->vlans[i];
+
+		if (esw->user_port_mask & BIT(i))
+			continue;
+		if (d->bridge == bridge && d->vid == vid)
+			return i;
+		if (!d->bridge && free < 0)
+			free = i;
+	}
+
+	return free;
+}
+
+static int ralink_esw_bridge_slot(struct ralink_esw_switchdev *swdev,
+				  struct net_device *bridge)
+{
+	u8 used = 0;
+	int i, id;
+
+	for (i = 0; i < RALINK_ESW_NUM_VLANS; i++) {
+		struct ralink_esw_domain *d = &swdev->vlans[i];
+
+		if (!d->bridge || d->filtering)
+			continue;
+		if (d->bridge == bridge)
+			return i;
+		id = RALINK_ESW_BRIDGE_VID(0) - d->vid;
+		used |= BIT(id);
+	}
+
+	for (id = 0; id < RALINK_ESW_CPU_PORT; id++) {
+		if (used & BIT(id))
+			continue;
+		i = ralink_esw_vlan_slot(swdev, bridge, RALINK_ESW_BRIDGE_VID(id));
+		if (i >= 0) {
+			swdev->vlans[i].bridge = bridge;
+			swdev->vlans[i].vid = RALINK_ESW_BRIDGE_VID(id);
+		}
+		return i;
+	}
+
+	return -ENOSPC;
+}
+
+static void ralink_esw_vlan_remove_port(struct ralink_esw_switchdev *swdev,
+					int id)
 {
 	int i;
 
-	for (i = 0; i < RALINK_ESW_CPU_PORT; i++) {
-		struct ralink_esw_bridge_port *p = &swdev->ports[i];
+	for (i = 0; i < RALINK_ESW_NUM_VLANS; i++) {
+		struct ralink_esw_domain *d = &swdev->vlans[i];
 
-		if (p->bridge != bridge || !p->offloaded || !p->filtering)
-			continue;
-		if (p->proto != ETH_P_8021Q)
-			return false;
-		if (bitmap_empty(p->vlans, VLAN_N_VID))
-			continue;
-		if (!p->pvid || p->pvid >= RALINK_ESW_PRIVATE_VID_MIN ||
-		    !test_bit(p->pvid, p->vlans) ||
-		    !p->pvid_untagged ||
-		    bitmap_weight(p->vlans, VLAN_N_VID) != 1)
-			return false;
+		d->members &= ~BIT(id);
+		d->untag &= ~BIT(id);
+		if (!d->members)
+			memset(d, 0, sizeof(*d));
+	}
+}
+
+static bool ralink_esw_bridge_filtering(struct ralink_esw_switchdev *swdev,
+					struct net_device *bridge)
+{
+	int i;
+
+	for (i = 0; i < RALINK_ESW_CPU_PORT; i++)
+		if (swdev->ports[i].bridge == bridge)
+			return swdev->ports[i].filtering;
+
+	return false;
+}
+
+/* No FID: a public VID cannot be active in two hardware bridges. */
+static bool ralink_esw_vlan_conflict(struct ralink_esw_switchdev *swdev,
+				      struct net_device *bridge, u16 vid)
+{
+	int i;
+
+	for (i = 0; i < RALINK_ESW_NUM_VLANS; i++) {
+		struct ralink_esw_domain *d = &swdev->vlans[i];
+
+		if (d->bridge && d->bridge != bridge && d->vid == vid &&
+		    ralink_esw_bridge_filtering(swdev, d->bridge))
+			return true;
 	}
 
-	return true;
+	return false;
 }
 
 static void ralink_esw_plan(struct ralink_esw_switchdev *swdev,
-			    struct ralink_esw_domain *domains,
-			    unsigned long blocked)
+			    struct ralink_esw_domain *domains)
 {
-	struct ralink_esw *esw = swdev->fe->esw;
-	int i, j, k, slot;
-	unsigned long seen = 0;
+	int i, j;
 
-	for (i = 0; i < RALINK_ESW_CPU_PORT; i++) {
-		struct net_device *bridge = swdev->ports[i].bridge;
+	for (i = 0; i < RALINK_ESW_NUM_VLANS; i++) {
+		struct ralink_esw_domain *v = &swdev->vlans[i];
+		u8 members = 0;
 
-		if (!bridge || (seen & BIT(i)))
+		if (!v->bridge)
 			continue;
-		for (j = i; j < RALINK_ESW_CPU_PORT; j++)
-			if (swdev->ports[j].bridge == bridge)
-				seen |= BIT(j);
-		if ((blocked & BIT(i)) ||
-		    !ralink_esw_bridge_eligible(swdev, bridge))
-			continue;
-
-		for (j = i; j < RALINK_ESW_CPU_PORT; j++) {
+		for (j = 0; j < RALINK_ESW_CPU_PORT; j++) {
 			struct ralink_esw_bridge_port *p = &swdev->ports[j];
-			u16 vid;
 
-			if (p->bridge != bridge || !p->offloaded ||
-			    p->stp_state != BR_STATE_FORWARDING)
-				continue;
-			if (p->filtering && !p->pvid)
-				continue;
-
-			vid = p->filtering ? p->pvid : RALINK_ESW_BRIDGE_VID(i);
-			slot = -1;
-			for (k = 0; k < RALINK_ESW_NUM_VLANS; k++) {
-				if (esw->user_port_mask & BIT(k))
-					continue;
-				if (!domains[k].bridge) {
-					if (slot < 0)
-						slot = k;
-					continue;
-				}
-				if (domains[k].vid != vid)
-					continue;
-				/* No FID field: a real VID cannot span bridges. */
-				if (domains[k].bridge != bridge)
-					goto fallback;
-				slot = k;
-				break;
-			}
-			if (slot < 0)
-				goto fallback;
-			domains[slot].bridge = bridge;
-			domains[slot].vid = vid;
-			domains[slot].members |= BIT(j);
-			domains[slot].filtering = p->filtering;
+			if ((v->members & BIT(j)) && p->offloaded &&
+			    p->stp_state == BR_STATE_FORWARDING &&
+			    p->filtering == v->filtering)
+				members |= BIT(j);
 		}
-		continue;
+		if (!members)
+			continue;
 
-fallback:
-		for (k = 0; k < RALINK_ESW_NUM_VLANS; k++)
-			if (domains[k].bridge == bridge)
-				memset(&domains[k], 0, sizeof(domains[k]));
+		domains[i] = *v;
+		domains[i].members = members;
+		domains[i].untag &= members;
 	}
 }
 
@@ -504,10 +569,10 @@ static void ralink_esw_fdb_notify_all(struct ralink_esw_switchdev *swdev)
 static void ralink_esw_bridge_update(struct ralink_esw_switchdev *swdev,
 				     bool force)
 {
-	struct ralink_esw_domain next[RALINK_ESW_NUM_VLANS];
-	unsigned long blocked = 0;
+	struct ralink_esw_domain next[RALINK_ESW_NUM_VLANS] = {};
 	struct ralink_esw *esw = swdev->fe->esw;
 	struct ralink_esw_fdb *fdb;
+	u8 trunks = 0;
 	int i, j, err;
 
 	ASSERT_RTNL();
@@ -515,9 +580,7 @@ static void ralink_esw_bridge_update(struct ralink_esw_switchdev *swdev,
 		return;
 
 	mutex_lock(&swdev->table_lock);
-retry:
-	memset(next, 0, sizeof(next));
-	ralink_esw_plan(swdev, next, blocked);
+	ralink_esw_plan(swdev, next);
 	if (!force && !memcmp(next, swdev->domains, sizeof(next))) {
 		ralink_esw_learning_restore(swdev);
 		goto out;
@@ -525,9 +588,11 @@ retry:
 
 	ralink_esw_learning_disable(esw);
 	/* Disconnect old domains before changing PVIDs or recycling slots. */
-	for (i = 0; i < RALINK_ESW_NUM_VLANS; i++)
+	for (i = 0; i < RALINK_ESW_NUM_VLANS; i++) {
+		WRITE_ONCE(esw->rx_vlan[i], 0);
 		if (swdev->domains[i].bridge)
-			ralink_esw_vlan_write(esw, i, swdev->domains[i].vid, 0);
+			ralink_esw_vlan_write(esw, i, swdev->domains[i].vid, 0, 0);
+	}
 	for (i = 0; i < RALINK_ESW_CPU_PORT; i++)
 		if (esw->user_port_mask & BIT(i))
 			ralink_esw_port_isolate(esw, i);
@@ -538,43 +603,54 @@ retry:
 		err = ralink_esw_atu_flush_slot(esw, i);
 		if (err)
 			goto fail;
-		ralink_esw_vlan_write(esw, i, next[i].vid, 0);
+		ralink_esw_vlan_write(esw, i, next[i].vid, 0, 0);
 	}
 	memcpy(swdev->domains, next, sizeof(next));
 
 	/* Restore configured entries before allowing hardware forwarding. */
 	list_for_each_entry(fdb, &swdev->fdb, list) {
 		err = ralink_esw_fdb_program(swdev, fdb, true);
-		if (err == -ENOSPC) {
-			/* The direct hash cannot represent both static entries.
-			 * Isolate only this bridge, not the whole switch.
-			 */
-			for (i = 0; i < RALINK_ESW_CPU_PORT; i++)
-				if (swdev->ports[i].bridge == fdb->bridge)
-					blocked |= BIT(i);
-			dev_dbg(esw->dev, "ESW FDB hash conflict on %s, software bridge\n",
-				fdb->bridge->name);
-			force = true;
-			goto retry;
-		}
 		if (err)
 			goto fail;
+	}
+
+	/* PVID is an ingress property; egress tagging belongs to the VLAN. */
+	for (i = 0; i < RALINK_ESW_CPU_PORT; i++) {
+		struct ralink_esw_bridge_port *p = &swdev->ports[i];
+
+		if (!p->offloaded || p->stp_state != BR_STATE_FORWARDING)
+			continue;
+		if (p->filtering) {
+			ralink_esw_port_pvid_set(esw, i, p->pvid ?: VLAN_VID_MASK);
+			WRITE_ONCE(esw->bridge_vid[i], VLAN_N_VID);
+			ralink_esw_port_filtering(esw, i, true);
+		}
 	}
 	for (i = 0; i < RALINK_ESW_NUM_VLANS; i++) {
 		struct ralink_esw_domain *d = &next[i];
 
 		if (!d->bridge)
 			continue;
+		if (d->filtering) {
+			trunks |= d->members & ~d->untag;
+			continue;
+		}
 		for (j = 0; j < RALINK_ESW_CPU_PORT; j++) {
 			if (!(d->members & BIT(j)))
 				continue;
 			ralink_esw_port_pvid_set(esw, j, d->vid);
 			WRITE_ONCE(esw->bridge_vid[j], d->vid);
-			ralink_esw_port_filtering(esw, j, d->filtering);
 		}
-		/* Only now may traffic leave this domain in hardware. */
+	}
+	ralink_esw_port_tags(esw, trunks);
+	for (i = 0; i < RALINK_ESW_NUM_VLANS; i++) {
+		struct ralink_esw_domain *d = &next[i];
+
+		if (!d->bridge)
+			continue;
+		WRITE_ONCE(esw->rx_vlan[i], d->vid | ((u32)d->members << 16));
 		ralink_esw_vlan_write(esw, i, d->vid,
-				      d->members | BIT(esw->cpu_port));
+				      d->members | BIT(esw->cpu_port), d->untag);
 	}
 	ralink_esw_learning_restore(swdev);
 	goto out;
@@ -663,16 +739,12 @@ static void ralink_esw_fdb_work(struct work_struct *work)
 		ralink_esw_fdb_free(swdev, match);
 	}
 done:
-	if (err && err != -ENOSPC)
+	if (err)
 		ralink_esw_bridge_fail(swdev, err);
-	else if (!err)
+	else
 		ralink_esw_learning_restore(swdev);
-	if (err != -ENOSPC)
-		ralink_esw_fdb_notify_all(swdev);
+	ralink_esw_fdb_notify_all(swdev);
 	mutex_unlock(&swdev->table_lock);
-	/* A delete can make a previously conflicting bridge eligible again. */
-	if (err == -ENOSPC || !w->add)
-		ralink_esw_bridge_update(swdev, err == -ENOSPC);
 out:
 	rtnl_unlock();
 	dev_put(w->dev);
@@ -766,12 +838,27 @@ static int ralink_esw_bridge_join(struct ralink_esw_switchdev *swdev,
 				  struct netlink_ext_ack *extack)
 {
 	struct ralink_esw_bridge_port *p = &swdev->ports[port->id];
-	int err;
+	int err, slot;
 
 	if (p->bridge)
 		return 0;
 
 	switchdev_deferred_process();
+	if (swdev->table_failed)
+		return -EIO;
+	if (br_vlan_enabled(bridge)) {
+		u16 proto;
+
+		if (br_vlan_get_proto(bridge, &proto) || proto != ETH_P_8021Q)
+			return -EOPNOTSUPP;
+	}
+	slot = ralink_esw_bridge_slot(swdev, bridge);
+	if (slot < 0) {
+		NL_SET_ERR_MSG_MOD(extack, "ESW VLAN table full");
+		return slot;
+	}
+	swdev->vlans[slot].members |= BIT(port->id);
+	swdev->vlans[slot].untag |= BIT(port->id);
 	p->bridge = bridge;
 	p->stp_state = br_port_get_stp_state(port->ndev);
 	p->learning = br_port_flag_is_set(port->ndev, BR_LEARNING);
@@ -784,15 +871,25 @@ static int ralink_esw_bridge_join(struct ralink_esw_switchdev *swdev,
 	swdev->replaying = true;
 	err = switchdev_bridge_port_offload(port->ndev, port->ndev, port,
 					    &swdev->fdb_nb, &swdev->blocking_nb,
-					    false, extack);
+					    true, extack);
 	swdev->replaying = false;
 	if (err) {
 		swdev->generation[port->id]++;
+		ralink_esw_vlan_remove_port(swdev, port->id);
 		memset(p, 0, sizeof(*p));
 		return err;
 	}
 
-	ralink_esw_bridge_update(swdev, false);
+	ralink_esw_bridge_update(swdev, true);
+	if (swdev->table_failed) {
+		p->offloaded = false;
+		swdev->generation[port->id]++;
+		ralink_esw_vlan_remove_port(swdev, port->id);
+		switchdev_bridge_port_unoffload(port->ndev, port, &swdev->fdb_nb,
+						&swdev->blocking_nb);
+		memset(p, 0, sizeof(*p));
+		return -EIO;
+	}
 	ralink_fe_port_set_tx_profile(port, RA_TX_BRIDGED);
 	ralink_fe_port_set_queues(port, true);
 
@@ -805,7 +902,7 @@ static void ralink_esw_bridge_leave(struct ralink_esw_switchdev *swdev,
 	struct ralink_esw_bridge_port *p = &swdev->ports[port->id];
 	struct net_device *bridge = p->bridge;
 	struct ralink_esw_fdb *fdb, *tmp;
-	bool last = true, removed = false;
+	bool last = true;
 	int i;
 
 	if (!bridge)
@@ -822,12 +919,12 @@ static void ralink_esw_bridge_leave(struct ralink_esw_switchdev *swdev,
 		    (last || fdb->ifindex == port->ndev->ifindex)) {
 			ralink_esw_fdb_notify(swdev, fdb, false);
 			ralink_esw_fdb_free(swdev, fdb);
-			removed = true;
 		}
 	}
 
 	/* Disconnect hardware before dropping the bridge's offload context. */
-	ralink_esw_bridge_update(swdev, removed);
+	ralink_esw_vlan_remove_port(swdev, port->id);
+	ralink_esw_bridge_update(swdev, true);
 	swdev->replaying = true;
 	switchdev_bridge_port_unoffload(port->ndev, port, &swdev->fdb_nb,
 					&swdev->blocking_nb);
@@ -892,7 +989,7 @@ static int ralink_esw_vlan_event(struct ralink_esw_switchdev *swdev,
 	const struct switchdev_obj_port_vlan *vlan;
 	struct ralink_port *port;
 	struct ralink_esw_bridge_port *p;
-	u16 vid;
+	u16 vid, old_pvid;
 	int i;
 
 	if (obj->id != SWITCHDEV_OBJ_ID_PORT_VLAN)
@@ -920,30 +1017,79 @@ static int ralink_esw_vlan_event(struct ralink_esw_switchdev *swdev,
 	if (!port || port->id >= RALINK_ESW_CPU_PORT)
 		return NOTIFY_DONE;
 	p = &swdev->ports[port->id];
-	if (!p->bridge || (info->info.ctx && info->info.ctx != port))
+	if (!p->bridge || !p->offloaded ||
+	    (info->info.ctx && info->info.ctx != port))
 		return NOTIFY_DONE;
 
 	info->handled = true;
+	old_pvid = p->pvid;
 	if (event == SWITCHDEV_PORT_OBJ_ADD) {
-		if (vid >= RALINK_ESW_PRIVATE_VID_MIN)
+		struct ralink_esw_domain *d;
+		bool untag = vlan->flags & BRIDGE_VLAN_INFO_UNTAGGED;
+		int slot;
+
+		if (!vid || vid >= RALINK_ESW_PRIVATE_VID_MIN)
 			goto reserved;
-		set_bit(vid, p->vlans);
-		if (vlan->flags & BRIDGE_VLAN_INFO_PVID) {
+		if (swdev->table_failed)
+			return notifier_from_errno(-EIO);
+		if (p->filtering &&
+		    ralink_esw_vlan_conflict(swdev, p->bridge, vid)) {
+			NL_SET_ERR_MSG_MOD(info->info.extack,
+					   "ESW VID already used by another filtering bridge");
+			return notifier_from_errno(-EINVAL);
+		}
+		slot = ralink_esw_vlan_slot(swdev, p->bridge, vid);
+		if (slot < 0) {
+			NL_SET_ERR_MSG_MOD(info->info.extack, "ESW VLAN table full");
+			return notifier_from_errno(slot);
+		}
+		if (!swdev->fe->esw->per_vlan_untag) {
+			for (i = 0; i < RALINK_ESW_NUM_VLANS; i++) {
+				d = &swdev->vlans[i];
+				if (i == slot || !d->filtering ||
+				    !(d->members & BIT(port->id)))
+					continue;
+				if (untag != !!(d->untag & BIT(port->id))) {
+					NL_SET_ERR_MSG_MOD(info->info.extack,
+							   "ESW requires consistent egress tagging on all VLANs of a port");
+					return notifier_from_errno(-EINVAL);
+				}
+			}
+		}
+		d = &swdev->vlans[slot];
+		d->bridge = p->bridge;
+		d->vid = vid;
+		d->filtering = true;
+		d->members |= BIT(port->id);
+		if (untag)
+			d->untag |= BIT(port->id);
+		else
+			d->untag &= ~BIT(port->id);
+
+		if (vlan->flags & BRIDGE_VLAN_INFO_PVID)
 			p->pvid = vid;
-			p->pvid_untagged = vlan->flags & BRIDGE_VLAN_INFO_UNTAGGED;
-		} else if (p->pvid == vid) {
+		else if (p->pvid == vid)
 			p->pvid = 0;
-			p->pvid_untagged = false;
-		}
 	} else {
-		clear_bit(vid, p->vlans);
-		if (p->pvid == vid) {
-			p->pvid = 0;
-			p->pvid_untagged = false;
+		int slot;
+
+		if (!vid || vid >= RALINK_ESW_PRIVATE_VID_MIN)
+			return NOTIFY_OK;
+		slot = ralink_esw_vlan_slot(swdev, p->bridge, vid);
+		if (slot >= 0 && swdev->vlans[slot].bridge) {
+			struct ralink_esw_domain *d = &swdev->vlans[slot];
+
+			d->members &= ~BIT(port->id);
+			d->untag &= ~BIT(port->id);
+			if (!d->members)
+				memset(d, 0, sizeof(*d));
 		}
+		if (p->pvid == vid)
+			p->pvid = 0;
 	}
-	ralink_esw_bridge_update(swdev, false);
-	return NOTIFY_OK;
+	ralink_esw_bridge_update(swdev, p->filtering && p->pvid != old_pvid);
+	return swdev->table_failed && event == SWITCHDEV_PORT_OBJ_ADD ?
+	       notifier_from_errno(-EIO) : NOTIFY_OK;
 
 reserved:
 	NL_SET_ERR_MSG_MOD(info->info.extack,
@@ -970,6 +1116,33 @@ static int ralink_esw_switchdev_event(struct notifier_block *nb,
 	attr = info->attr;
 	if (attr->id == SWITCHDEV_ATTR_ID_BRIDGE_VLAN_FILTERING ||
 	    attr->id == SWITCHDEV_ATTR_ID_BRIDGE_VLAN_PROTOCOL) {
+		for (i = 0; i < RALINK_ESW_CPU_PORT; i++)
+			if (swdev->ports[i].bridge == attr->orig_dev)
+				break;
+		if (i == RALINK_ESW_CPU_PORT)
+			return NOTIFY_DONE;
+
+		if ((attr->id == SWITCHDEV_ATTR_ID_BRIDGE_VLAN_PROTOCOL &&
+		     attr->u.vlan_protocol != ETH_P_8021Q) ||
+		    (attr->id == SWITCHDEV_ATTR_ID_BRIDGE_VLAN_FILTERING &&
+		     attr->u.vlan_filtering && swdev->ports[i].proto != ETH_P_8021Q)) {
+			NL_SET_ERR_MSG_MOD(info->info.extack, "ESW supports 802.1Q VLANs only");
+			return notifier_from_errno(-EINVAL);
+		}
+		if (attr->id == SWITCHDEV_ATTR_ID_BRIDGE_VLAN_FILTERING &&
+		    attr->u.vlan_filtering) {
+			for (i = 0; i < RALINK_ESW_NUM_VLANS; i++) {
+				struct ralink_esw_domain *d = &swdev->vlans[i];
+
+				if (d->bridge == attr->orig_dev && d->filtering &&
+				    ralink_esw_vlan_conflict(swdev, d->bridge, d->vid)) {
+					NL_SET_ERR_MSG_MOD(info->info.extack,
+							   "ESW VID already used by another filtering bridge");
+					return notifier_from_errno(-EINVAL);
+				}
+			}
+		}
+
 		for (i = 0; i < RALINK_ESW_CPU_PORT; i++) {
 			p = &swdev->ports[i];
 			if (p->bridge != attr->orig_dev)
@@ -984,7 +1157,7 @@ static int ralink_esw_switchdev_event(struct notifier_block *nb,
 		if (!info->handled)
 			return NOTIFY_DONE;
 
-		ralink_esw_bridge_update(swdev, false);
+		ralink_esw_bridge_update(swdev, true);
 		return NOTIFY_OK;
 	}
 
@@ -999,7 +1172,7 @@ static int ralink_esw_switchdev_event(struct notifier_block *nb,
 	switch (attr->id) {
 	case SWITCHDEV_ATTR_ID_PORT_STP_STATE:
 		p->stp_state = attr->u.stp_state;
-		ralink_esw_bridge_update(swdev, false);
+		ralink_esw_bridge_update(swdev, true);
 		break;
 	case SWITCHDEV_ATTR_ID_PORT_PRE_BRIDGE_FLAGS:
 		if (attr->u.brport_flags.mask & ~BR_LEARNING) {

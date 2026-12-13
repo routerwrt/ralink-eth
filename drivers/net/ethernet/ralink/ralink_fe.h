@@ -360,6 +360,7 @@ struct ralink_fe_soc_data {
 
 	bool            rx4_v2;
 	bool            rx4_sp_direct; /* Direct SP-to-netdev lookup. */
+	bool            esw_per_vlan_untag;
 	bool            has_tso;
 	u32            tx4_port;
 	u32            vlan_id_base;

@@ -379,10 +379,14 @@ static inline void ralink_esw_set_vlan_members(struct ralink_esw *esw,
  * before changing a slot, so a stale slot cannot connect unrelated ports.
  */
 void ralink_esw_vlan_write(struct ralink_esw *esw, int slot, u16 vid,
-			   u8 members)
+			   u8 members, u8 untag)
 {
 	ralink_esw_set_vlan_members(esw, slot, 0);
 	ralink_esw_set_vlan_vid(esw, slot, vid);
+	if (esw->per_vlan_untag)
+		ralink_esw_set_field(esw, RALINK_ESW_VUB_BASE, slot,
+				     RALINK_ESW_TBL_WID_UTG,
+				     RALINK_ESW_TBL_PER_REG_4, untag);
 	ralink_esw_set_vlan_members(esw, slot, members);
 }
 
@@ -535,9 +539,11 @@ static void ralink_esw_setup_standalone(struct ralink_esw *esw)
 		       RALINK_ESW_POC1_DIS_IPMC2CPU |
 		       RALINK_ESW_POC1_DIS_LRNING);
 
-	/* RT305x has per-port (not per-VLAN) egress untagging. */
-	poc2 = RALINK_ESW_POC2_ENAGING |
-	       FIELD_PREP(RALINK_ESW_POC2_UNTAG_EN, ports);
+	poc2 = RALINK_ESW_POC2_ENAGING;
+	if (esw->per_vlan_untag)
+		poc2 |= RALINK_ESW_POC2_PER_VLAN_UNTAG_EN;
+	else
+		poc2 |= FIELD_PREP(RALINK_ESW_POC2_UNTAG_EN, ports);
 
 	ralink_esw_rmw(esw, RALINK_ESW_POC2,
 		       RALINK_ESW_POC2_DIS_UC_PAUSE |
@@ -548,7 +554,7 @@ static void ralink_esw_setup_standalone(struct ralink_esw *esw)
 		       RALINK_ESW_POC2_IPV6_MULT_RULE, poc2);
 
 	for (i = 0; i < RALINK_ESW_NUM_VLANS; i++)
-		ralink_esw_vlan_write(esw, i, 0, 0);
+		ralink_esw_vlan_write(esw, i, 0, 0, 0);
 
 	for (i = 0; i < RALINK_ESW_NUM_PORTS; i++) {
 		ralink_esw_port_pvid_set(esw, i, 0);
@@ -557,7 +563,7 @@ static void ralink_esw_setup_standalone(struct ralink_esw *esw)
 			continue;
 
 		ralink_esw_vlan_write(esw, i, RALINK_ESW_PORT_VID(i),
-				      cpu | BIT(i));
+				      cpu | BIT(i), BIT(i));
 		ralink_esw_port_pvid_set(esw, i, RALINK_ESW_PORT_VID(i));
 		ralink_esw_port_set_force_mode(esw, i, true);
 		ralink_esw_port_set_link(esw, i, false);
@@ -573,82 +579,154 @@ static void ralink_esw_setup_standalone(struct ralink_esw *esw)
 		       FIELD_PREP(RALINK_ESW_POC0_DIS_PORT_MASK, ~(ports | cpu) & 0x7f));
 }
 
-/*
- * Resolve the source port from a valid nonzero descriptor SP, then from
- * the special TPID. Port zero is ambiguous: use the private PVID there.
- * Never remove an ordinary customer tag or an untagged frame.
- */
+#if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
+static u8 ralink_esw_vlan_members(struct ralink_esw *esw, u16 vid)
+{
+	int i;
+
+	for (i = 0; i < RALINK_ESW_NUM_VLANS; i++) {
+		u32 entry = READ_ONCE(esw->rx_vlan[i]);
+
+		if ((u16)entry == vid)
+			return entry >> 16;
+	}
+
+	return 0;
+}
+#endif
+
+/* The special TPID carries the ESW ingress port, not the RX DMA SP. */
 struct ralink_port *ralink_esw_rx_port(struct ralink_fe_priv *priv,
 				      struct sk_buff *skb)
 {
 	struct vlan_ethhdr *vh = (struct vlan_ethhdr *)skb->data;
 	struct ralink_port *port;
-	bool tagged;
 	u16 tpid, vid;
-#if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
-	u16 bridge_vid;
-#endif
 	u8 sp;
 
-	tpid = ntohs(vh->h_vlan_proto);
-	tagged = (tpid & ~RALINK_ESW_TPID_PORT_MASK) == ETH_P_8021Q;
+	if (unlikely(skb->len < VLAN_ETH_HLEN))
+		return NULL;
 
-	if (!tagged)
+	tpid = ntohs(vh->h_vlan_proto);
+	if ((tpid & ~RALINK_ESW_TPID_PORT_MASK) != ETH_P_8021Q)
 		return NULL;
 
 	sp = tpid & RALINK_ESW_TPID_PORT_MASK;
 	vid = ntohs(vh->h_vlan_TCI) & VLAN_VID_MASK;
 
-	/*
-	 * For port zero, the special TPID is indistinguishable from 802.1Q.
-	 * Only an expected private VID (or its current bridge VID) is valid.
-	 */
-	if (!sp && vid >= RALINK_ESW_PORT_VID(RALINK_ESW_CPU_PORT - 1) &&
+	if (vid >= RALINK_ESW_PORT_VID(RALINK_ESW_CPU_PORT - 1) &&
 	    vid <= RALINK_ESW_PORT_VID(0)) {
-#if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
-		u16 p0_vid = READ_ONCE(priv->esw->bridge_vid[0]);
+		u8 id = RALINK_ESW_PORT_VID(0) - vid;
 
-		/* Do not decode a customer tag on an active access port. */
-		if (p0_vid && p0_vid < RALINK_ESW_PRIVATE_VID_MIN)
+		if (sp && sp != id)
+			return NULL;
+		sp = id;
+#if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
+		if (READ_ONCE(priv->esw->bridge_vid[sp]))
 			return NULL;
 #endif
-		sp = RALINK_ESW_PORT_VID(0) - vid;
-	}
+	} else {
+#if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
+		u8 members = ralink_esw_vlan_members(priv->esw, vid);
 
-	if (unlikely(sp >= RALINK_ESW_CPU_PORT))
+		/* Already-tagged traffic may have an ordinary 0x8100 TPID.
+		 * In that case use an active member of this forwarding domain.
+		 */
+		if (!sp) {
+			for (sp = 0; sp < RALINK_ESW_CPU_PORT; sp++) {
+				if (!(members & BIT(sp)))
+					continue;
+				port = READ_ONCE(priv->rx_ports[sp]);
+				if (port && READ_ONCE(port->active))
+					break;
+			}
+		}
+		if (sp >= RALINK_ESW_CPU_PORT || !(members & BIT(sp)))
+			return NULL;
+		if (READ_ONCE(priv->esw->bridge_vid[sp]) !=
+		    (vid < RALINK_ESW_PRIVATE_VID_MIN ? VLAN_N_VID : vid))
+			return NULL;
+
+		skb->offload_fwd_mark = 1;
+		if (vid < RALINK_ESW_PRIVATE_VID_MIN) {
+			port = READ_ONCE(priv->rx_ports[sp]);
+			if (!port || !READ_ONCE(port->active))
+				return NULL;
+			vh->h_vlan_proto = htons(ETH_P_8021Q);
+			return port;
+		}
+#else
 		return NULL;
+#endif
+	}
 
 	port = READ_ONCE(priv->rx_ports[sp]);
 	if (!port || !READ_ONCE(port->active))
 		return NULL;
 
-#if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
-	bridge_vid = READ_ONCE(priv->esw->bridge_vid[sp]);
-	if (bridge_vid && bridge_vid < RALINK_ESW_PRIVATE_VID_MIN) {
-		/* A real access VID must reach the Linux bridge unchanged. */
-		if (vid != bridge_vid)
-			return NULL;
-
-		vh->h_vlan_proto = htons(ETH_P_8021Q);
-		skb->offload_fwd_mark = 1;
-		return port;
-	}
-
-	if (vid != RALINK_ESW_PORT_VID(sp)) {
-		if (!bridge_vid || bridge_vid != vid)
-			return NULL;
-
-		skb->offload_fwd_mark = 1;
-	}
-#else
-	if (vid != RALINK_ESW_PORT_VID(sp))
-		return NULL;
-#endif
-
 	memmove(skb->data + VLAN_HLEN, skb->data, 2 * ETH_ALEN);
 	skb_pull(skb, VLAN_HLEN);
 
 	return port;
+}
+
+int ralink_esw_tx_prepare(struct ralink_port *port, struct sk_buff **pskb,
+			  u32 *info4)
+{
+	struct sk_buff *skb = *pskb;
+
+#if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
+	struct ralink_esw *esw = port->fe->esw;
+	u16 vid = READ_ONCE(esw->bridge_vid[port->id]);
+	bool trunk = READ_ONCE(esw->trunk_ports) & BIT(port->id);
+
+	/* A marked RX skb may be routed to a standalone port. Only use
+	 * shared forwarding for ports currently in an offloaded bridge.
+	 * Old ESW trunks must use the real VID even for direct TX.
+	 */
+	if (vid && (skb->offload_fwd_mark || trunk)) {
+		if (vid == VLAN_N_VID) {
+			u16 tci;
+			struct vlan_ethhdr *vh;
+
+			if (skb_vlan_tag_present(skb)) {
+				if (skb->vlan_proto != htons(ETH_P_8021Q))
+					return -EINVAL;
+				tci = skb_vlan_tag_get(skb);
+			} else {
+				if (!pskb_may_pull(skb, VLAN_ETH_HLEN))
+					return -EINVAL;
+				vh = (struct vlan_ethhdr *)skb->data;
+				if (vh->h_vlan_proto != htons(ETH_P_8021Q))
+					return -EINVAL;
+				tci = ntohs(vh->h_vlan_TCI);
+			}
+			if (!(ralink_esw_vlan_members(esw, tci & VLAN_VID_MASK) &
+			      BIT(port->id)))
+				return -EINVAL;
+			/* The public VID already selects the forwarding domain. */
+			*info4 &= ~(TX4_DMA_INSV | TX4_DMA_VIDX | TX4_DMA_VPRI);
+		} else {
+			/* Fixed CDM bridge slots follow the fixed port slots. */
+			*info4 &= ~TX4_DMA_VIDX;
+			*info4 |= FIELD_PREP(TX4_DMA_VIDX,
+					     RALINK_ESW_PORT_VID(0) - vid);
+		}
+	} else if (trunk) {
+		/* Per-port untagging cannot remove a private directed TX tag
+		 * on a trunk. Never put a steering VID on the wire.
+		 */
+		return -EOPNOTSUPP;
+	}
+#endif
+
+	if (skb_vlan_tag_present(skb)) {
+		*pskb = __vlan_hwaccel_push_inside(skb);
+		if (!*pskb)
+			return -ENOMEM;
+	}
+
+	return 0;
 }
 
 /* Fixed CDM slot per physical port; retain PCP mapping. */
@@ -798,6 +876,7 @@ int ralink_esw_init(struct ralink_fe_priv *priv)
 		return -ENOMEM;
 
 	esw->dev = dev;
+	esw->per_vlan_untag = priv->soc->esw_per_vlan_untag;
 	esw->np = ralink_esw_find_node(dev->of_node);
 	if (!esw->np)
 		return dev_err_probe(dev, -ENODEV, "missing ESW node\n");

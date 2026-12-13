@@ -890,15 +890,9 @@ static netdev_tx_t ralink_fe_start_xmit(struct sk_buff *skb,
 	}
 
 	if (IS_ENABLED(CONFIG_RALINK_FE_ESW) && priv->esw) {
-		/*
-		 * The TX profile already selects the fixed CDM steering slot.
-		 * Customer tags belong in the packet, never in that slot.
-		 */
-		if (unlikely(skb_vlan_tag_present(skb))) {
-			skb = __vlan_hwaccel_push_inside(skb);
-			if (!skb)
-				goto drop;
-		}
+		if (ralink_esw_tx_prepare(port, &skb, &base_info))
+			goto drop;
+		txinfo = base_info;
 	} else if (ralink_fe_tx_prepare_vlan(priv, &skb, &txinfo, &ref)) {
 		goto drop;
 	}
@@ -1111,9 +1105,9 @@ static int ralink_fe_start(struct ralink_fe_priv *priv)
 	}
 
 	if (IS_ENABLED(CONFIG_RALINK_FE_ESW) && priv->esw) {
-		/* Fixed outer steering VIDs; DMA is still stopped. */
+		/* Fixed outer steering VIDs for ports and bridge domains. */
 		spin_lock_bh(&priv->vlan_lock);
-		for (q = 0; q < RALINK_ESW_CPU_PORT; q++)
+		for (q = 0; q < 2 * RALINK_ESW_CPU_PORT; q++)
 			ralink_fe_vlan_id_write_locked(priv, q,
 						       RALINK_ESW_PORT_VID(q));
 		spin_unlock_bh(&priv->vlan_lock);
@@ -1566,7 +1560,6 @@ rx_build_skb:
 	skb_put(skb, len);
 
 	if (IS_ENABLED(CONFIG_RALINK_FE_ESW) && priv->esw) {
-		sp = RX4_V1_SP_GET(rxinfo4);
 		port = ralink_esw_rx_port(priv, skb);
 		if (unlikely(!port)) {
 			ralink_fe_rxq_drop(priv, q);
@@ -2800,6 +2793,7 @@ static const struct ralink_fe_soc_data rt3883_data = {
 
 static const struct ralink_fe_soc_data rt5350_data = {
 	.name = "rt5350",
+	.esw_per_vlan_untag = true,
 	.reg_map = &pdma_v2_regs,
 	.pdma_bt_size = PDMA_BT_SIZE_8WORDS,
 
@@ -2863,6 +2857,7 @@ static const struct ralink_fe_soc_data mt7620_data = {
 
 static const struct ralink_fe_soc_data mt76x8_data = {
 	.name = "mt76x8",
+	.esw_per_vlan_untag = true,
 	.reg_map = &pdma_v2_regs,
 	.pdma_bt_size = PDMA_BT_SIZE_16WORDS,
 
