@@ -7,7 +7,7 @@
 
 #include <net/dsa.h>
 
-#include "ralink_esw.h"
+#include "ralink_esw_dsa.h"
 
 struct ralink_esw_led {
 	struct ralink_esw	*esw;

@@ -18,7 +18,7 @@
 #include <net/dsa.h>
 #include <net/pkt_cls.h>
 
-#include "ralink_esw.h"
+#include "ralink_esw_dsa.h"
 
 static inline u32 ralink_esw_r32(struct ralink_esw *esw, u32 reg)
 {
