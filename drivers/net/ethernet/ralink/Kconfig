@@ -31,8 +31,8 @@ config RALINK_ESW_SWITCHDEV
 	depends on RALINK_FE_ESW && BRIDGE
 	select NET_SWITCHDEV
 	help
-	  Enable VLAN-unaware bridge forwarding on the RT305x ESW.
-	  User VLAN filtering and FDB synchronization are not supported yet.
+	  Enable bridge forwarding, access VLAN and FDB offload on the RT305x
+	  ESW. Tagged and mixed VLAN ports use software bridging.
 
 config RALINK_FE_GSW
 	bool "Ralink MT7620 GSW support"

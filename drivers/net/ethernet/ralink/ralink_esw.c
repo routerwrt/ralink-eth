@@ -585,6 +585,9 @@ struct ralink_port *ralink_esw_rx_port(struct ralink_fe_priv *priv,
 	struct ralink_port *port;
 	bool tagged;
 	u16 tpid, vid;
+#if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
+	u16 bridge_vid;
+#endif
 	u8 sp;
 
 	tpid = ntohs(vh->h_vlan_proto);
@@ -595,14 +598,22 @@ struct ralink_port *ralink_esw_rx_port(struct ralink_fe_priv *priv,
 
 	sp = tpid & RALINK_ESW_TPID_PORT_MASK;
 	vid = ntohs(vh->h_vlan_TCI) & VLAN_VID_MASK;
-	
+
 	/*
 	 * For port zero, the special TPID is indistinguishable from 802.1Q.
 	 * Only an expected private VID (or its current bridge VID) is valid.
 	 */
 	if (!sp && vid >= RALINK_ESW_PORT_VID(RALINK_ESW_CPU_PORT - 1) &&
-	    vid <= RALINK_ESW_PORT_VID(0))
+	    vid <= RALINK_ESW_PORT_VID(0)) {
+#if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
+		u16 p0_vid = READ_ONCE(priv->esw->bridge_vid[0]);
+
+		/* Do not decode a customer tag on an active access port. */
+		if (p0_vid && p0_vid < RALINK_ESW_PRIVATE_VID_MIN)
+			return NULL;
+#endif
 		sp = RALINK_ESW_PORT_VID(0) - vid;
+	}
 
 	if (unlikely(sp >= RALINK_ESW_CPU_PORT))
 		return NULL;
@@ -611,17 +622,28 @@ struct ralink_port *ralink_esw_rx_port(struct ralink_fe_priv *priv,
 	if (!port || !READ_ONCE(port->active))
 		return NULL;
 
-	if (vid != RALINK_ESW_PORT_VID(sp)) {
 #if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
-		u16 bridge_vid = READ_ONCE(priv->esw->bridge_vid[sp]);
+	bridge_vid = READ_ONCE(priv->esw->bridge_vid[sp]);
+	if (bridge_vid && bridge_vid < RALINK_ESW_PRIVATE_VID_MIN) {
+		/* A real access VID must reach the Linux bridge unchanged. */
+		if (vid != bridge_vid)
+			return NULL;
 
+		vh->h_vlan_proto = htons(ETH_P_8021Q);
+		skb->offload_fwd_mark = 1;
+		return port;
+	}
+
+	if (vid != RALINK_ESW_PORT_VID(sp)) {
 		if (!bridge_vid || bridge_vid != vid)
 			return NULL;
+
 		skb->offload_fwd_mark = 1;
+	}
 #else
+	if (vid != RALINK_ESW_PORT_VID(sp))
 		return NULL;
 #endif
-	}
 
 	memmove(skb->data + VLAN_HLEN, skb->data, 2 * ETH_ALEN);
 	skb_pull(skb, VLAN_HLEN);

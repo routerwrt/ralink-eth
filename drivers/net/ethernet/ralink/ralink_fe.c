@@ -15,6 +15,7 @@
 #include <linux/platform_device.h>
 #include <linux/phylink.h>
 #include <linux/reset.h>
+#include <linux/rtnetlink.h>
 #include <linux/tcp.h>
 #include <linux/u64_stats_sync.h>
 
@@ -1409,6 +1410,25 @@ ralink_fe_features_check(struct sk_buff *skb, struct net_device *ndev,
 	return features;
 }
 
+#if IS_ENABLED(CONFIG_RALINK_GSW_SWITCHDEV) || IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
+static int ralink_fe_fdb_dump(struct sk_buff *skb, struct netlink_callback *cb,
+			      struct net_device *dev, struct net_device *filter_dev,
+			      int *idx)
+{
+	struct ralink_port *port = netdev_priv(dev);
+
+#if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
+	if (port->fe->esw)
+		return ralink_esw_fdb_dump(skb, cb, dev, filter_dev, idx);
+#endif
+#if IS_ENABLED(CONFIG_RALINK_GSW_SWITCHDEV)
+	if (port->fe->gsw)
+		return ralink_gsw_fdb_dump(skb, cb, dev, filter_dev, idx);
+#endif
+	return ndo_dflt_fdb_dump(skb, cb, dev, filter_dev, idx);
+}
+#endif
+
 static const struct net_device_ops ralink_fe_netdev_ops = {
 	.ndo_init		= ralink_port_init,
 	.ndo_uninit		= ralink_port_uninit,
@@ -1423,8 +1443,8 @@ static const struct net_device_ops ralink_fe_netdev_ops = {
 #if IS_ENABLED(CONFIG_RALINK_GSW_SWITCHDEV) || IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
 	.ndo_get_port_parent_id	= ralink_fe_get_port_parent_id,
 #endif
-#if IS_ENABLED(CONFIG_RALINK_GSW_SWITCHDEV)
-	.ndo_fdb_dump		= ralink_gsw_fdb_dump,
+#if IS_ENABLED(CONFIG_RALINK_GSW_SWITCHDEV) || IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
+	.ndo_fdb_dump		= ralink_fe_fdb_dump,
 #endif
 };
 
@@ -2389,6 +2409,7 @@ static void ralink_fe_unregister_ports(struct ralink_fe_priv *priv)
 	int i;
 
 	ralink_gsw_switchdev_quiesce(priv);
+	ralink_esw_switchdev_quiesce(priv);
 
 	rtnl_lock();
 

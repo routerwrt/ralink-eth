@@ -248,22 +248,22 @@ static inline u32 ralink_esw_tbl_mask(u16 idx, u16 per_reg, u16 width)
  * Slots 0..5 permanently address physical ports. The VLAN-aware bridge
  * implementation can own the remaining slots; never recycle a TX slot.
  */
-#define RALINK_ESW_CPU_PORT		6
-#define RALINK_ESW_TPID_PORT_MASK	0x0007
-#define RALINK_ESW_RESERVED_VID_MIN	4080
-#define RALINK_ESW_PORT_VID_BASE	4094
-#define RALINK_ESW_PORT_VID(p)		(RALINK_ESW_PORT_VID_BASE - (p))
+#define RALINK_ESW_CPU_PORT          6
+#define RALINK_ESW_TPID_PORT_MASK    0x0007
 
-#define RALINK_ESW_BRIDGE_VID(b)	(4088 - (b))
-#define RALINK_ESW_BRIDGE_SLOT_FIRST	RALINK_ESW_CPU_PORT
-#define RALINK_ESW_BRIDGE_SLOT_END	(2 * RALINK_ESW_CPU_PORT)
-#define RALINK_ESW_BRIDGE_VID(slot)	RALINK_ESW_PORT_VID(slot)
- 
+#define RALINK_ESW_PRIVATE_VID_MIN   4080
+#define RALINK_ESW_PORT_VID_BASE     4094
+#define RALINK_ESW_PORT_VID(p)       (4094 - (p))
+#define RALINK_ESW_BRIDGE_VID(b)     (4088 - (b))
+
 struct ralink_esw_switchdev;
 struct ralink_fe_priv;
 struct ralink_port;
 struct device_node;
 struct sk_buff;
+struct net_device;
+struct netlink_callback;
+
 
 struct ralink_esw {
 	struct device *dev;
@@ -289,7 +289,14 @@ void ralink_esw_port_pvid_set(struct ralink_esw *esw, int port, u16 vid);
 
 #if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
 int ralink_esw_switchdev_init(struct ralink_fe_priv *priv);
+void ralink_esw_switchdev_quiesce(struct ralink_fe_priv *priv);
+int ralink_esw_fdb_dump(struct sk_buff *skb, struct netlink_callback *cb,
+			struct net_device *dev, struct net_device *filter_dev,
+			int *idx);
 #else
+static inline void ralink_esw_switchdev_quiesce(struct ralink_fe_priv *priv)
+{
+}
 static inline int ralink_esw_switchdev_init(struct ralink_fe_priv *priv)
 {
 	return 0;
