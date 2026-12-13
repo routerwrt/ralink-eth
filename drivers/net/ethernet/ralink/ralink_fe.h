@@ -250,7 +250,6 @@ struct ralink_fe_rx_desc {
 #define RX4_V1_AI_GET(_x)    FIELD_GET(RX4_V1_AI_MASK, (_x))
 #define RX4_V1_FOE_GET(_x)    FIELD_GET(RX4_V1_FOE_ENTRY, (_x))
 
-
 #define RX4_V2_PKT_INFO        GENMASK(27, 22)
 #define RX4_V2_PKT_IPV6        BIT(27)
 #define RX4_V2_PKT_IPV4        BIT(26)
@@ -338,6 +337,7 @@ struct ra_ppe_match_data {
 
 struct ralink_fe_priv;
 struct ralink_gsw;
+struct ralink_esw;
 
 struct ralink_fe_soc_data {
 	const char            *name;
@@ -359,7 +359,7 @@ struct ralink_fe_soc_data {
 	u8            rxqs;
 
 	bool            rx4_v2;
-	bool            rx4_sp_valid;
+	bool            rx4_sp_direct; /* Direct SP-to-netdev lookup. */
 	bool            has_tso;
 	u32            tx4_port;
 	u32            vlan_id_base;
@@ -496,13 +496,14 @@ struct ralink_fe_priv {
 	unsigned int			users;
 
 	struct ralink_gsw		*gsw;
+	struct ralink_esw		*esw;
 	struct ra_ppe			*ppe;
 	u8				ppe_reason_unbind_rate;
 	u8				ppe_reason_keepalive;
 	u8				ppe_reason_keepalive_alt;
 
 	bool				rx4_v2;
-	bool				rx4_sp_valid;
+	bool				rx4_sp_direct;
 	u8				*vlan_idx;
 	u16				*vlan_inflight;
 	u8				vlan_next_idx;
@@ -548,6 +549,7 @@ u32 ralink_fe_r32(struct ralink_fe_priv *priv, u32 reg);
 void ralink_fe_w32(struct ralink_fe_priv *priv, u32 reg, u32 val);
 
 void ralink_fe_port_set_queues(struct ralink_port *port, bool bridged);
+void ralink_fe_port_set_tx_profile(struct ralink_port *port, u8 profile);
 
 static inline struct ralink_fe_priv *
 ralink_fe_netdev_priv(struct net_device *ndev)
