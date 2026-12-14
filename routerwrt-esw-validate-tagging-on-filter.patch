@@ -1,0 +1,43 @@
+diff --git a/drivers/net/ethernet/ralink/ralink_esw_switchdev.c b/drivers/net/ethernet/ralink/ralink_esw_switchdev.c
+index 2a4fc81..a08d22e 100644
+--- a/drivers/net/ethernet/ralink/ralink_esw_switchdev.c
++++ b/drivers/net/ethernet/ralink/ralink_esw_switchdev.c
+@@ -1043,7 +1043,7 @@ static int ralink_esw_vlan_event(struct ralink_esw_switchdev *swdev,
+ 			NL_SET_ERR_MSG_MOD(info->info.extack, "ESW VLAN table full");
+ 			return notifier_from_errno(slot);
+ 		}
+-		if (!swdev->fe->esw->per_vlan_untag) {
++		if (p->filtering && !swdev->fe->esw->per_vlan_untag) {
+ 			for (i = 0; i < RALINK_ESW_NUM_VLANS; i++) {
+ 				d = &swdev->vlans[i];
+ 				if (i == slot || !d->filtering ||
+@@ -1131,15 +1131,27 @@ static int ralink_esw_switchdev_event(struct notifier_block *nb,
+ 		}
+ 		if (attr->id == SWITCHDEV_ATTR_ID_BRIDGE_VLAN_FILTERING &&
+ 		    attr->u.vlan_filtering) {
++			u8 tagged = 0, untagged = 0;
++
+ 			for (i = 0; i < RALINK_ESW_NUM_VLANS; i++) {
+ 				struct ralink_esw_domain *d = &swdev->vlans[i];
+ 
+-				if (d->bridge == attr->orig_dev && d->filtering &&
+-				    ralink_esw_vlan_conflict(swdev, d->bridge, d->vid)) {
++				if (d->bridge != attr->orig_dev || !d->filtering)
++					continue;
++				if (ralink_esw_vlan_conflict(swdev, d->bridge, d->vid)) {
+ 					NL_SET_ERR_MSG_MOD(info->info.extack,
+ 							   "ESW VID already used by another filtering bridge");
+ 					return notifier_from_errno(-EINVAL);
+ 				}
++
++				tagged |= d->members & ~d->untag;
++				untagged |= d->members & d->untag;
++			}
++			if (!swdev->fe->esw->per_vlan_untag &&
++			    (tagged & untagged)) {
++				NL_SET_ERR_MSG_MOD(info->info.extack,
++						   "ESW requires consistent egress tagging on all VLANs of a port");
++				return notifier_from_errno(-EINVAL);
+ 			}
+ 		}
+ 
