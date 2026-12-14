@@ -5,6 +5,7 @@
 #include <linux/errno.h>
 #include <linux/kernel.h>
 
+#include "ralink_fe.h"
 #include "ra_ppe.h"
 #include "ra_ppe_offload.h"
 #include "ra_ppe_v1_foe.h"
@@ -80,6 +81,11 @@ static void ra_ppe_v1_set_gdma_fwd(struct ra_ppe *ppe, bool enable)
 	ra_ppe_m32(ppe, RA_REG_GDMA1_FWD_CFG,
 		   RA_GDM_ALL_FRC_MASK,
 		   enable ? RA_GDM_ALL_FRC_PPE : 0);
+
+	if (ppe->fe->soc->num_gmacs > 1)
+		ra_ppe_m32(ppe, RA_REG_GDMA2_FWD_CFG,
+			   RA_GDM_ALL_FRC_MASK,
+			   enable ? RA_GDM_ALL_FRC_PPE : 0);
 }
 
 static void ra_ppe_v1_enable_foe(struct ra_ppe *ppe, bool enable)
@@ -299,6 +305,28 @@ static void ra_ppe_v1_foe_clear_all(struct ra_ppe *ppe)
 	dma_wmb();
 }
 
+static void ra_ppe_v1_acl_init(struct ra_ppe *ppe)
+{
+	u32 mask = RA_PPE_FUC_ACL |
+		   RA_PPE_FBC_ACL |
+		   RA_PPE_FMC_ACL;
+
+	ra_ppe_m32(ppe, RA_REG_PPE_FLOW_SET, mask, 0);
+	ra_ppe_w32(ppe, RA_REG_PPE_PRE_ACL, 0);
+	ra_ppe_m32(ppe, RA_REG_PPE_FLOW_SET, mask, mask);
+
+	ra_ppe_w32(ppe, RA_REG_PPE_PRE_MTR, 0x01800180);
+	ra_ppe_w32(ppe, RA_REG_PPE_PRE_AC, 0x01a001a0);
+	ra_ppe_w32(ppe, RA_REG_PPE_POST_MTR, 0x01c001c0);
+	ra_ppe_w32(ppe, RA_REG_PPE_POST_AC, 0x01e001e0);
+
+	ra_ppe_w32(ppe, RA_REG_UP_MAP_VPRI, 0x76543210);
+	ra_ppe_w32(ppe, RA_REG_UP_RES, 0x00007000);
+
+	mask = RA_PPE_REG_VPRI | RA_PPE_ACL_PRI_EN;
+	ra_ppe_m32(ppe, RA_REG_PPE_GLO_CFG, mask, mask);
+}
+
 static int ra_ppe_v1_start(struct ra_ppe *ppe)
 {
 	struct ra_ppe_v1_foe_config cfg;
@@ -339,6 +367,8 @@ static int ra_ppe_v1_start(struct ra_ppe *ppe)
 
 	ra_ppe_v1_config_foe(ppe, &cfg);
 	ra_ppe_v1_config_engine(ppe);
+
+	ra_ppe_v1_acl_init(ppe);
 
 	/*
 	 * Ensure coherent table initialization is globally visible before

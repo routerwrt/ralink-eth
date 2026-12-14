@@ -245,6 +245,8 @@ ra_ppe_v2_resolve_output(struct ra_ppe *ppe,
 			 const struct ra_flow_data *data,
 			 struct ra_ppe_v2_output *out)
 {
+	const struct ralink_port *port;
+
 	/* Keep the existing IPv6 descriptor code for the next bring-up. */
 	if (data->n_proto != htons(ETH_P_IP)) {
 		NL_SET_ERR_MSG_MOD(f->common.extack,
@@ -263,11 +265,11 @@ ra_ppe_v2_resolve_output(struct ra_ppe *ppe,
 	 * Native GSW ports require no DSA transport VLAN. FPIDX indexes
 	 * the force-port bitmap programmed by ra_ppe_v2_config_fp_bmap().
 	 */
-	if (!ppe->fe->gsw || !data->out_port ||
-	    data->out_port->id >= RALINK_GSW_CPU_PORT)
+	port = ralink_fe_find_port(ppe->fe, data->out_dev);
+	if (!ppe->fe->gsw || !port || port->id >= RALINK_GSW_CPU_PORT)
 		return -EOPNOTSUPP;
 
-	out->fpidx = data->out_port->id;
+	out->fpidx = port->id;
 
 	if (data->vlan.push) {
 		out->vlan1 = ra_ppe_v2_vlan_tci(data->vlan.push_vid,
@@ -532,8 +534,7 @@ ra_ppe_v2_preserve_learned_tuple(struct ra_ppe_v2_foe_entry *bind,
 }
 
 static bool
-ra_ppe_v2_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive,
-			 const struct ralink_port *port)
+ra_ppe_v2_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive)
 {
 	struct ra_ppe_v2_flow_entry *v2_entry;
 	struct ra_ppe_v2_foe_entry *hw_entry;
@@ -578,13 +579,6 @@ ra_ppe_v2_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive,
 		ret = true;
 		goto out_unlock;
 	}
-
-	/*
-	 * A rate-reach notification must come from the authorized ingress.
-	 * This validates promotion, not subsequent hardware tuple matches.
-	 */
-	if (!ra_ppe_flow_can_bind(ppe, entry, port))
-		goto out_unlock;
 
 	/*
 	 * Retain a previous hardware association while its old slot remains

@@ -2,7 +2,6 @@
 
 #include <linux/bitfield.h>
 #include <linux/dma-mapping.h>
-#include <linux/dsa/8021q.h>
 #include <linux/if_bridge.h>
 #include <linux/if_ether.h>
 #include <linux/if_vlan.h>
@@ -10,11 +9,11 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 
-#include <net/dsa.h>
 #include <net/flow_offload.h>
 #include <net/pkt_cls.h>
 
 #include "ralink_fe.h"
+#include "ralink_esw.h"
 #include "ra_ppe.h"
 #include "ra_ppe_offload.h"
 #include "ra_ppe_v1_foe.h"
@@ -178,9 +177,11 @@ ra_ppe_v1_foe_clear_locked(struct ra_ppe *ppe, u32 index)
 	foe = ra_ppe_v1_foe_entry(ppe, index);
 
 	/*
-	 * All-zero is PPEv1's INVALID entry representation.
+	 * Invalidate the entry with a single state-word write. Do not
+	 * rewrite the rest of a live descriptor during invalidation.
 	 */
-	memset(foe, 0, sizeof(*foe));
+	WRITE_ONCE(foe->info_blk1, 0);
+	dma_wmb();
 }
 
 static int
@@ -189,21 +190,18 @@ ra_ppe_v1_resolve_output(struct ra_ppe *ppe,
 			 const struct ra_flow_data *data,
 			 struct ra_ppe_v1_output *out)
 {
-#if IS_REACHABLE(CONFIG_NET_DSA)
-	struct dsa_port *dp;
-	struct net_device *br;
-#endif
+	const struct ralink_port *port;
 
-#if IS_REACHABLE(CONFIG_NET_DSA)
-	dp = dsa_port_from_netdev(data->out_dev);
-	if (!IS_ERR(dp)) {
-		if (!data->out_port || !dp->cpu_dp || !dp->cpu_dp->tag_ops ||
-		    dp->cpu_dp->tag_ops->proto != DSA_TAG_PROTO_RALINK_8021Q)
-			return -EOPNOTSUPP;
+	port = ralink_fe_find_port(ppe->fe, data->out_dev);
+	if (!port || ppe->fe->gsw)
+		return -EOPNOTSUPP;
 
-		br = dsa_port_bridge_dev_get(dp);
+	if (IS_ENABLED(CONFIG_RALINK_FE_ESW) && ppe->fe->esw) {
+#if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
+		u16 bridge_vid = READ_ONCE(ppe->fe->esw->bridge_vid[port->id]);
 
-		if (br && br_vlan_enabled(br)) {
+		if (bridge_vid == VLAN_N_VID) {
+			struct net_device *br;
 			u16 pvid;
 			int err;
 
@@ -220,53 +218,43 @@ ra_ppe_v1_resolve_output(struct ra_ppe *ppe,
 			}
 
 			rcu_read_lock();
-			err = br_vlan_get_pvid_rcu(br, &pvid);
+			br = netdev_master_upper_dev_get_rcu(port->ndev);
+			err = br ? br_vlan_get_pvid_rcu(br, &pvid) : -EOPNOTSUPP;
 			rcu_read_unlock();
 			if (err)
 				return err;
 
 			out->vlan1 = pvid;
 			out->vlan1_action = data->vlan.pop ?
-					    RA_PPE_V1_ACT_DELETE :
-					    RA_PPE_V1_ACT_INSERT;
+						    RA_PPE_V1_ACT_DELETE :
+						    RA_PPE_V1_ACT_INSERT;
 
 			goto pppoe;
 		}
-		/*
-		 * PCP 7 marks internal DSA tags for CoS spreading at FOE bind.
-		 */
-		if (br) {
-			unsigned int bridge_num;
 
-			bridge_num = dsa_port_bridge_num_get(dp);
-
-			out->vlan1 = dsa_tag_8021q_bridge_vid(bridge_num);
-			out->vlan1 |= 7 << VLAN_PRIO_SHIFT;
+		if (bridge_vid) {
+			out->vlan1 = bridge_vid;
 			out->vlan1_action = RA_PPE_V1_ACT_INSERT;
 			out->dp = 1;
 
 			goto pppoe;
 		}
+#endif
 
-		out->vlan1 = dsa_tag_8021q_standalone_vid(dp);
-		out->vlan1 |= 7 << VLAN_PRIO_SHIFT;
+		out->vlan1 = RALINK_ESW_PORT_VID(port->id);
 		out->vlan1_action = RA_PPE_V1_ACT_INSERT;
 		out->dp = 2;
 
-		pr_info("FOE dest port: %d\n", dp->index);
-
 		goto pppoe;
 	}
-#endif
 
 	/*
 	 * Native GMACs use one-based hardware destination port numbers.
 	 */
-	if (!data->out_port || !ppe->fe->soc->num_gmacs ||
-	    ppe->fe->gsw)
+	if (!ppe->fe->soc->num_gmacs)
 		return -EOPNOTSUPP;
 
-	out->dp = data->out_port->sp;
+	out->dp = port->sp;
 
 	/*
 	 * Translate logical flower VLAN operations directly into
@@ -451,8 +439,7 @@ ra_ppe_v1_flow_remove(struct ra_ppe *ppe,
 }
 
 static bool
-ra_ppe_v1_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive,
-			 const struct ralink_port *port)
+ra_ppe_v1_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive)
 {
 	struct ra_ppe_v1_flow_entry *v1_entry;
 	struct ra_ppe_v1_foe_entry *hw_entry;
@@ -522,13 +509,6 @@ ra_ppe_v1_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive,
 
 		goto out_unlock;
 	}
-
-	/*
-	 * A rate-reach notification must come from the authorized ingress.
-	 * This validates promotion, not subsequent hardware tuple matches.
-	 */
-	if (!ra_ppe_flow_can_bind(ppe, entry, port))
-		goto out_unlock;
 
 	/*
 	 * If software remembers a different FOE slot, treat that association

@@ -145,9 +145,10 @@ static const u32 rx_rst[] = {
 #define SDM_IPCS        BIT(16)
 
 /* GDM */
-#define GDM_ICS_EN        BIT(22)
-#define GDM_TCS_EN        BIT(21)
-#define GDM_UCS_EN        BIT(20)
+#define GDM_TCI_81XX		BIT(24)
+#define GDM_ICS_EN		BIT(22)
+#define GDM_TCS_EN		BIT(21)
+#define GDM_UCS_EN		BIT(20)
 
 #define GDM_SHPR_EN        BIT(24)
 
@@ -501,7 +502,6 @@ struct ralink_fe_priv {
 	struct ra_ppe			*ppe;
 	u8				ppe_reason_unbind_rate;
 	u8				ppe_reason_keepalive;
-	u8				ppe_reason_keepalive_alt;
 
 	bool				rx4_v2;
 	bool				rx4_sp_direct;

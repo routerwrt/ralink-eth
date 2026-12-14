@@ -25,7 +25,6 @@
 #include "ralink_gmac.h"
 #include "ralink_gsw.h"
 #include "ralink_esw.h"
-#include "ralink_fe_tc.h"
 #include "ra_ppe.h"
 
 static const struct net_device_ops ralink_fe_netdev_ops;
@@ -1337,10 +1336,6 @@ static int ralink_fe_setup_tc(struct net_device *dev,
 		return -EOPNOTSUPP;
 
 	switch (type) {
-	case TC_SETUP_BLOCK:
-		if (IS_ENABLED(CONFIG_RALINK_FE_PPE_V1) && !priv->rx4_v2)
-			return ralink_fe_tc_setup_block(priv->ppe, dev, type_data);
-		return -EOPNOTSUPP;
 	case TC_SETUP_FT:
 		return ra_ppe_setup_tc(priv->ppe, type_data);
 	default:
@@ -1455,8 +1450,6 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q)
 	struct page *page;
 	dma_addr_t dma;
 	u32 rxinfo2, rxinfo4, len;
-	u16 foe = U16_MAX;
-	u8 reason = 0;
 	int ret = 0;
 	u8 sp;
 
@@ -1477,6 +1470,10 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q)
 	}
 
 	if (IS_ENABLED(CONFIG_RALINK_FE_PPE) && priv->ppe) {
+		u16 foe = U16_MAX;
+		bool keepalive;
+		u8 reason;
+
 		if (priv->rx4_v2) {
 			reason = RX4_V2_REASON_GET(rxinfo4);
 			foe = RX4_V2_FOE_GET(rxinfo4);
@@ -1484,19 +1481,16 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q)
 				foe = U16_MAX;
 		} else {
 			reason = RX4_V1_AI_GET(rxinfo4);
-			if (rxinfo4 & RX4_V1_FVLD)
-				foe = RX4_V1_FOE_GET(rxinfo4);
+			foe = RX4_V1_FOE_GET(rxinfo4);
 		}
 
-		/*
-		 * Keepalives are synthetic notifications and may carry a CPU
-		 * source port, not the original physical ingress.
-		 */
-		if (reason == priv->ppe_reason_keepalive ||
-		    (priv->ppe_reason_keepalive_alt &&
-		     reason == priv->ppe_reason_keepalive_alt)) {
-			if (foe != U16_MAX)
-				ra_ppe_offload_check(priv->ppe, foe, true, NULL);
+		keepalive = reason == priv->ppe_reason_keepalive;
+		if (foe != U16_MAX &&
+		    (keepalive || reason == priv->ppe_reason_unbind_rate))
+			ra_ppe_offload_check(priv->ppe, foe, keepalive);
+
+		/* Keepalives are synthetic; rate-reach packets continue RX. */
+		if (keepalive) {
 			page = b->page;
 			dma = b->dma;
 			goto rx_rearm;
@@ -1525,11 +1519,6 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q)
 		dma = b->dma;
 		goto rx_rearm;
 	}
-
-	/* The rate-reach packet itself still follows the normal RX path. */
-	if (IS_ENABLED(CONFIG_RALINK_FE_PPE) && priv->ppe &&
-	    foe != U16_MAX && reason == priv->ppe_reason_unbind_rate)
-		ra_ppe_offload_check(priv->ppe, foe, false, port);
 
 rx_build_skb:
 	page = page_pool_dev_alloc_pages(ring->pp);
@@ -2153,6 +2142,7 @@ static void ralink_fe_gdma_init(struct ralink_fe_priv *priv,
 	if (!gdm)
 		return;
 
+	
 	if (gdm->sch_cfg)
 		ralink_fe_w32(priv, gdm->sch_cfg, RA_FE_SCH_EQUAL_WRR);
 
@@ -2735,7 +2725,7 @@ static const struct ralink_fe_soc_data rt305x_data = {
 
 	.pdma_sched = RALINK_PDMA_SCHED_WRR,
 	.pdma_sched_regs = &pdmav1_wrr_sched_regs,
-	.cdm_regs   = &cdm_v1_regs,
+	.cdm_regs = &cdm_v1_regs,
 	.gdma1_regs = &gdma1_v1_regs,
 	.gdma2_regs = &gdma2_v1_regs,
 
@@ -2746,7 +2736,7 @@ static const struct ralink_fe_soc_data rt305x_data = {
 	.vlan_id_base = 0xa8,
 	/* GDM: enable checksum verification */
 	.rx_csum_ctrl = 0x0020,
-	.rx_csum_ctrl_set = GDM_ICS_EN | GDM_TCS_EN | GDM_UCS_EN,
+	.rx_csum_ctrl_set = GDM_TCI_81XX | GDM_ICS_EN | GDM_TCS_EN | GDM_UCS_EN,
 	/* BC / MC /UC to CPU */
 	.rx_csum_ctrl_clear = 0xffff,
 	.rx_csum_valid = RX4_V1_L4FVLD,

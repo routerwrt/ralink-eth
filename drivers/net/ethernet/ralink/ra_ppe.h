@@ -7,16 +7,12 @@
 #include <linux/io.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
-#include <linux/notifier.h>
 #include <linux/rhashtable.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
 
-#include "ra_acl_v1.h"
-
 struct net_device;
 struct ralink_fe_priv;
-struct ralink_port;
 struct ra_ppe;
 
 struct ra_ppe_offload_ops;
@@ -65,12 +61,8 @@ struct ra_ppe {
 	struct rhashtable flow_table;
 	struct rhashtable flow_tuple_table;
 
-	struct notifier_block port_nb;
 	struct list_head flow_block_cb_list;
 	struct mutex flow_lock;
-#if IS_ENABLED(CONFIG_RALINK_FE_PPE_V1)
-	struct ra_acl_v1_state acl_v1;
-#endif
 };
 
 static inline u32 ra_ppe_r32(struct ra_ppe *ppe, u32 reg)
@@ -115,9 +107,7 @@ ra_ppe_setup_tc(struct ra_ppe *ppe, void *type_data)
 #endif
 
 
-bool ra_ppe_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive,
-			  const struct ralink_port *port);
-void ra_ppe_offload_purge_port(struct ra_ppe *ppe, u8 port_id);
+bool ra_ppe_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive);
 
 #ifdef CONFIG_RALINK_FE_PPE_V1
 extern const struct ra_ppe_ops ra_ppe_v1_ops;

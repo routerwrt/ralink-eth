@@ -9,11 +9,9 @@
 #include <linux/tc_act/tc_csum.h>
 #include <linux/udp.h>
 
-#include <net/dsa.h>
 #include <net/flow_offload.h>
 #include <net/pkt_cls.h>
 
-#include "ralink_fe.h"
 #include "ra_ppe.h"
 #include "ra_ppe_offload.h"
 
@@ -168,7 +166,6 @@ ra_flow_parse_match(struct flow_cls_offload *f,
 	struct flow_match_control control;
 	struct flow_match_basic basic;
 	struct flow_match_ports ports;
-	struct flow_match_meta meta;
 	u64 supported_keys;
 
 	supported_keys =
@@ -186,30 +183,13 @@ ra_flow_parse_match(struct flow_cls_offload *f,
 		return -EOPNOTSUPP;
 	}
 
-	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META) ||
-	    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL) ||
+	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL) ||
 	    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_BASIC) ||
 	    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PORTS)) {
 		NL_SET_ERR_MSG_MOD(f->common.extack,
 				   "PPE requires an exact IP 5-tuple");
 		return -EOPNOTSUPP;
 	}
-
-	flow_rule_match_meta(rule, &meta);
-
-	/*
-	 * Keep the Linux ingress identity outside the hardware tuple. It
-	 * must be resolved and checked before promoting an UNBIND slot.
-	 */
-	if (meta.mask->ingress_iftype || meta.mask->l2_miss ||
-	    meta.mask->ingress_ifindex != U32_MAX ||
-	    !meta.key->ingress_ifindex) {
-		NL_SET_ERR_MSG_MOD(f->common.extack,
-				   "Unsupported flower metadata for PPE");
-		return -EOPNOTSUPP;
-	}
-
-	data->ingress_ifindex = meta.key->ingress_ifindex;
 
 	flow_rule_match_control(rule, &control);
 
@@ -426,6 +406,11 @@ ra_flow_parse_actions(struct flow_cls_offload *f,
 			break;
 
 		case FLOW_ACTION_VLAN_PUSH:
+			if (act->vlan.proto != htons(ETH_P_8021Q)) {
+				NL_SET_ERR_MSG_MOD(f->common.extack,
+						   "PPE supports 802.1Q VLAN push only");
+				return -EOPNOTSUPP;
+			}
 			if (data->vlan.push) {
 				NL_SET_ERR_MSG_MOD(f->common.extack,
 						   "Multiple VLAN pushes are unsupported");
@@ -589,71 +574,6 @@ ra_ppe_flow_unlink(struct ra_ppe *ppe, struct ra_flow_entry *entry)
 			       ra_flow_ht_params);
 }
 
-/*
- * Resolve an endpoint without interpreting a foreign netdev's private data.
- * The old PPEv1 DSA path is retained only for a conduit belonging to this FE.
- */
-static struct ralink_port *
-ra_ppe_flow_port(struct ra_ppe *ppe, struct net_device *dev)
-{
-	struct ralink_port *port;
-
-	port = ralink_fe_find_port(ppe->fe, dev);
-	if (port)
-		return port;
-
-#if IS_REACHABLE(CONFIG_NET_DSA)
-	if (dev && !ppe->fe->gsw) {
-		struct dsa_port *dp = dsa_port_from_netdev(dev);
-
-		if (!IS_ERR(dp) && dp->cpu_dp)
-			return ralink_fe_find_port(ppe->fe,
-						  dsa_port_to_conduit(dp));
-	}
-#endif
-
-	return NULL;
-}
-
-/*
- * Called under ppe->lock in the RX path. Validate the ingress of this
- * notification as well as the current eligibility of both endpoints.
- * Subsequent hardware matches are still based on the PPE's tuple format.
- */
-bool ra_ppe_flow_can_bind(struct ra_ppe *ppe, const struct ra_flow_entry *entry,
-			  const struct ralink_port *port)
-{
-	struct ralink_port *out;
-
-	if (!port || port->id != entry->in_port)
-		return false;
-
-	out = READ_ONCE(ppe->fe->ports[entry->out_port]);
-	return out;
-}
-
-static int
-ra_ppe_flow_resolve_ports(struct ra_ppe *ppe, struct flow_cls_offload *f,
-			  struct ra_flow_data *data)
-{
-	struct net_device *in_dev;
-
-	rcu_read_lock();
-	in_dev = dev_get_by_index_rcu(dev_net(data->out_dev),
-				     data->ingress_ifindex);
-	data->in_port = ra_ppe_flow_port(ppe, in_dev);
-	data->out_port = ra_ppe_flow_port(ppe, data->out_dev);
-	rcu_read_unlock();
-
-	if (!data->in_port || !data->out_port) {
-		NL_SET_ERR_MSG_MOD(f->common.extack,
-			"PPE requires native FE ports");
-		return -EOPNOTSUPP;
-	}
-
-	return 0;
-}
-
 static int
 ra_ppe_flow_replace(struct ra_ppe *ppe, struct flow_cls_offload *f)
 {
@@ -690,17 +610,11 @@ ra_ppe_flow_replace(struct ra_ppe *ppe, struct flow_cls_offload *f)
 		return -EINVAL;
 	}
 
-	err = ra_ppe_flow_resolve_ports(ppe, f, &data);
-	if (err)
-		return err;
-
 	err = ops->prepare(ppe, f, &data, &entry);
 	if (err)
 		return err;
 
 	entry->cookie = f->cookie;
-	entry->in_port = data.in_port->id;
-	entry->out_port = data.out_port->id;
 	ra_flow_key_from_data(&entry->key, &data);
 
 	err = ra_ppe_flow_insert(ppe, entry);
@@ -710,12 +624,17 @@ ra_ppe_flow_replace(struct ra_ppe *ppe, struct flow_cls_offload *f)
 	return err;
 }
 
-static void
-ra_ppe_flow_delete(struct ra_ppe *ppe, struct ra_flow_entry *entry)
+static int
+ra_ppe_flow_destroy(struct ra_ppe *ppe, struct flow_cls_offload *f)
 {
 	const struct ra_ppe_offload_ops *ops = ppe->ops->offload;
+	struct ra_flow_entry *entry;
 
 	lockdep_assert_held(&ppe->flow_lock);
+
+	entry = ra_ppe_flow_lookup_cookie(ppe, f->cookie);
+	if (!entry)
+		return 0;
 
 	spin_lock_bh(&ppe->lock);
 	entry->dead = true;
@@ -726,49 +645,8 @@ ra_ppe_flow_delete(struct ra_ppe *ppe, struct ra_flow_entry *entry)
 
 	ra_ppe_flow_unlink(ppe, entry);
 	kfree_rcu(entry, rcu);
-}
-
-static int
-ra_ppe_flow_destroy(struct ra_ppe *ppe, struct flow_cls_offload *f)
-{
-	struct ra_flow_entry *entry;
-
-	lockdep_assert_held(&ppe->flow_lock);
-
-	entry = ra_ppe_flow_lookup_cookie(ppe, f->cookie);
-	if (entry)
-		ra_ppe_flow_delete(ppe, entry);
 
 	return 0;
-}
-
-/* Called with datapath eligibility cleared, before a port changes role. */
-void ra_ppe_offload_purge_port(struct ra_ppe *ppe, u8 port_id)
-{
-	struct rhashtable_iter iter;
-	struct ra_flow_entry *entry;
-
-	mutex_lock(&ppe->flow_lock);
-	rhashtable_walk_enter(&ppe->flow_table, &iter);
-	rhashtable_walk_start(&iter);
-
-	for (;;) {
-		entry = rhashtable_walk_next(&iter);
-		if (!entry)
-			break;
-		if (IS_ERR(entry)) {
-			if (PTR_ERR(entry) == -EAGAIN)
-				continue;
-			break;
-		}
-
-		if (entry->in_port == port_id || entry->out_port == port_id)
-			ra_ppe_flow_delete(ppe, entry);
-	}
-
-	rhashtable_walk_stop(&iter);
-	rhashtable_walk_exit(&iter);
-	mutex_unlock(&ppe->flow_lock);
 }
 
 static int

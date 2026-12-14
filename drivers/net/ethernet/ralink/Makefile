@@ -13,8 +13,6 @@ ralink-fe-$(CONFIG_RALINK_FE_PPE) += ra_ppe_offload.o
 
 ralink-fe-$(CONFIG_RALINK_FE_PPE_V1) += ra_ppe_v1.o
 ralink-fe-$(CONFIG_RALINK_FE_PPE_V1) += ra_ppe_v1_offload.o
-ralink-fe-$(CONFIG_RALINK_FE_PPE_V1) += ra_acl_v1.o
-ralink-fe-$(CONFIG_RALINK_FE_PPE_V1) += ralink_fe_tc.o
 
 ralink-fe-$(CONFIG_RALINK_FE_PPE_V2) += ra_ppe_v2.o
 ralink-fe-$(CONFIG_RALINK_FE_PPE_V2) += ra_ppe_v2_offload.o
