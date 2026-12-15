@@ -1,0 +1,414 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* MT7620 GSW ingress ACL. Experimental: verify first-hit index order. */
+#include <linux/bitfield.h>
+#include <linux/device.h>
+#include <linux/etherdevice.h>
+#include <linux/list.h>
+#include <linux/slab.h>
+#include <net/flow_offload.h>
+#include <net/pkt_cls.h>
+
+#include "ralink_fe.h"
+#include "ralink_gsw.h"
+#include "ra_acl_v2.h"
+
+#define RA_ACL_V2_PATTERNS	64
+#define RA_ACL_V2_RULES		32
+/* Reserve a disabled pattern for unused rule masks (never use zero mask). */
+#define RA_ACL_V2_UNUSED	63
+#define RA_ACL_V2_MAX_WORDS	16
+#define RA_ACL_V2_EN		BIT(19)
+#define RA_ACL_V2_OFFSET_TYPE	GENMASK(18, 16)
+#define RA_ACL_V2_SP		GENMASK(15, 8)
+#define RA_ACL_V2_OFFSET	GENMASK(7, 1)
+#define RA_ACL_V2_PORT_FW	GENMASK(2, 0)
+#define RA_ACL_V2_UP		GENMASK(6, 4)
+#define RA_ACL_V2_DROP		7
+#define RA_ACL_V2_PCR_EN	BIT(10)
+
+enum ra_acl_v2_offset {
+	RA_ACL_V2_MAC = 0,
+	RA_ACL_V2_IP = 2,
+	RA_ACL_V2_L4 = 4,
+};
+
+struct ra_acl_v2_pattern {
+	u32 data1;
+	u32 data2;
+};
+
+struct ra_acl_v2_rule {
+	struct list_head list;
+	unsigned long cookie;
+	u32 pref;
+	u32 action[2];
+	u8 port;
+	u8 n;
+	struct ra_acl_v2_pattern pattern[RA_ACL_V2_MAX_WORDS];
+};
+
+struct ra_acl_v2_state {
+	struct list_head rules;
+	bool failed;
+};
+
+bool ra_acl_v2_supported(struct ralink_gsw *gsw, u8 port)
+{
+	return gsw && gsw->acl_v2 && port < 6 &&
+	       (gsw->user_port_mask & BIT(port));
+}
+
+static int ra_acl_v2_word(struct ra_acl_v2_rule *r, u8 type, u8 offset,
+			  u16 value, u16 mask)
+{
+	struct ra_acl_v2_pattern *p;
+
+	if (!mask)
+		return 0;
+	if (r->n == ARRAY_SIZE(r->pattern))
+		return -ENOSPC;
+	p = &r->pattern[r->n++];
+	p->data1 = ((u32)mask << 16) | (value & mask);
+	p->data2 = RA_ACL_V2_EN |
+		FIELD_PREP(RA_ACL_V2_OFFSET_TYPE, type) |
+		FIELD_PREP(RA_ACL_V2_SP, BIT(r->port)) |
+		FIELD_PREP(RA_ACL_V2_OFFSET, offset);
+	return 0;
+}
+
+static int ra_acl_v2_bytes(struct ra_acl_v2_rule *r, u8 type, u8 offset,
+			   const u8 *key, const u8 *mask, unsigned int len)
+{
+	unsigned int i;
+	int err;
+
+	for (i = 0; i < len; i += 2) {
+		err = ra_acl_v2_word(r, type, offset + i / 2,
+				     (key[i] << 8) | key[i + 1],
+				     (mask[i] << 8) | mask[i + 1]);
+		if (err)
+			return err;
+	}
+	return 0;
+}
+
+static int ra_acl_v2_parse(struct ra_acl_v2_rule *r,
+			   struct flow_cls_offload *cls)
+{
+	struct flow_rule *rule = flow_cls_offload_flow_rule(cls);
+	const struct flow_action_entry *act;
+	struct flow_match_control control;
+	struct flow_match_basic basic;
+	struct flow_match_eth_addrs eth;
+	struct flow_match_ipv4_addrs ip4;
+	struct flow_match_ip ip;
+	struct flow_match_ports ports;
+	const u64 keys = BIT_ULL(FLOW_DISSECTOR_KEY_CONTROL) |
+		BIT_ULL(FLOW_DISSECTOR_KEY_BASIC) |
+		BIT_ULL(FLOW_DISSECTOR_KEY_ETH_ADDRS) |
+		BIT_ULL(FLOW_DISSECTOR_KEY_IPV4_ADDRS) |
+		BIT_ULL(FLOW_DISSECTOR_KEY_IP) |
+		BIT_ULL(FLOW_DISSECTOR_KEY_PORTS);
+	u8 proto = 0;
+	int err;
+
+	if (rule->match.dissector->used_keys & ~keys ||
+	    rule->action.num_entries != 1)
+		return -EOPNOTSUPP;
+	/* Initial protocol support: untagged IPv4 or protocol-all MAC rules. */
+	if (cls->common.protocol == htons(ETH_P_IP)) {
+		err = ra_acl_v2_word(r, RA_ACL_V2_MAC, 6, ETH_P_IP, 0xffff);
+		if (err)
+			return err;
+	} else if (cls->common.protocol != htons(ETH_P_ALL)) {
+		return -EOPNOTSUPP;
+	}
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL)) {
+		flow_rule_match_control(rule, &control);
+		if (control.mask->flags || control.mask->thoff ||
+		    (control.mask->addr_type &&
+		     (cls->common.protocol != htons(ETH_P_IP) ||
+		      control.mask->addr_type != 0xffff ||
+		      control.key->addr_type != FLOW_DISSECTOR_KEY_IPV4_ADDRS)))
+			return -EOPNOTSUPP;
+	}
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_BASIC)) {
+		flow_rule_match_basic(rule, &basic);
+		if (basic.mask->n_proto &&
+		    (basic.mask->n_proto != htons(0xffff) ||
+		     basic.key->n_proto != cls->common.protocol ||
+		     cls->common.protocol != htons(ETH_P_IP)))
+			return -EOPNOTSUPP;
+		if (basic.mask->ip_proto) {
+			if (cls->common.protocol != htons(ETH_P_IP) ||
+			    basic.mask->ip_proto != 0xff)
+				return -EOPNOTSUPP;
+			proto = basic.key->ip_proto;
+			err = ra_acl_v2_word(r, RA_ACL_V2_IP, 4, proto, 0xff);
+			if (err)
+				return err;
+		}
+	}
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_ETH_ADDRS)) {
+		flow_rule_match_eth_addrs(rule, &eth);
+		err = ra_acl_v2_bytes(r, RA_ACL_V2_MAC, 0, eth.key->dst,
+				      eth.mask->dst, ETH_ALEN);
+		if (err)
+			return err;
+		err = ra_acl_v2_bytes(r, RA_ACL_V2_MAC, 3, eth.key->src,
+				      eth.mask->src, ETH_ALEN);
+		if (err)
+			return err;
+	}
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IPV4_ADDRS)) {
+		if (cls->common.protocol != htons(ETH_P_IP))
+			return -EOPNOTSUPP;
+		flow_rule_match_ipv4_addrs(rule, &ip4);
+		err = ra_acl_v2_bytes(r, RA_ACL_V2_IP, 6,
+			(const u8 *)&ip4.key->src, (const u8 *)&ip4.mask->src, 4);
+		if (err)
+			return err;
+		err = ra_acl_v2_bytes(r, RA_ACL_V2_IP, 8,
+			(const u8 *)&ip4.key->dst, (const u8 *)&ip4.mask->dst, 4);
+		if (err)
+			return err;
+	}
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IP)) {
+		if (cls->common.protocol != htons(ETH_P_IP))
+			return -EOPNOTSUPP;
+		flow_rule_match_ip(rule, &ip);
+		if (ip.mask->ttl)
+			return -EOPNOTSUPP;
+		err = ra_acl_v2_word(r, RA_ACL_V2_IP, 0, ip.key->tos,
+				     ip.mask->tos);
+		if (err)
+			return err;
+	}
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PORTS)) {
+		if (proto != IPPROTO_TCP && proto != IPPROTO_UDP)
+			return -EOPNOTSUPP;
+		flow_rule_match_ports(rule, &ports);
+		/* Non-initial IPv4 fragments have no transport header. */
+		err = ra_acl_v2_word(r, RA_ACL_V2_IP, 3, 0, 0x1fff);
+		if (err)
+			return err;
+		err = ra_acl_v2_word(r, RA_ACL_V2_L4, 0,
+				     ntohs(ports.key->src), ntohs(ports.mask->src));
+		if (err)
+			return err;
+		err = ra_acl_v2_word(r, RA_ACL_V2_L4, 1,
+				     ntohs(ports.key->dst), ntohs(ports.mask->dst));
+		if (err)
+			return err;
+	}
+	if (!r->n)
+		return -EOPNOTSUPP;
+	act = &rule->action.entries[0];
+	switch (act->id) {
+	case FLOW_ACTION_DROP:
+		r->action[0] = FIELD_PREP(RA_ACL_V2_PORT_FW, RA_ACL_V2_DROP);
+		break;
+	case FLOW_ACTION_PRIORITY:
+		if (act->priority > 7)
+			return -EOPNOTSUPP;
+		r->action[0] = FIELD_PREP(RA_ACL_V2_UP, act->priority);
+		break;
+	default:
+		return -EOPNOTSUPP;
+	}
+	return 0;
+}
+
+static int ra_acl_v2_write(struct ralink_gsw *gsw,
+			   enum RALINK_gsw_table_cmd cmd, unsigned int idx,
+			   u32 data1, u32 data2)
+{
+	ralink_gsw_w32(gsw, RALINK_GSW_VAWD1, data1);
+	ralink_gsw_w32(gsw, RALINK_GSW_VAWD2, data2);
+	return ralink_gsw_table_cmd_locked(gsw, cmd, idx);
+}
+
+static void ra_acl_v2_ports(struct ralink_gsw *gsw, u8 mask)
+{
+	unsigned int p;
+
+	for (p = 0; p < 6; p++)
+		if (gsw->user_port_mask & BIT(p))
+			ralink_gsw_rmw(gsw, RALINK_GSW_PCR(p), RA_ACL_V2_PCR_EN,
+				       mask & BIT(p) ? RA_ACL_V2_PCR_EN : 0);
+}
+
+/*
+ * Initial implementation: compact rebuild under table_mutex. ACL is bypassed
+ * during updates. Not an atomic security policy update; hardware validation
+ * is required before relying on this for filtering untrusted traffic.
+ */
+static int ra_acl_v2_sync(struct ralink_gsw *gsw)
+{
+	struct ra_acl_v2_rule *r;
+	unsigned int i, j, pat = 0, idx = 0;
+	u8 ports = 0;
+	u64 mask;
+	int err;
+
+	ra_acl_v2_ports(gsw, 0);
+	err = ra_acl_v2_write(gsw, RALINK_GSW_TBL_ACL_WRITE,
+			      RA_ACL_V2_UNUSED, 0, 0);
+	if (err)
+		return err;
+	for (i = 0; i < RA_ACL_V2_RULES; i++) {
+		err = ra_acl_v2_write(gsw, RALINK_GSW_TBL_ACL_MASK_WRITE,
+				      i, 0, BIT(31));
+		if (err)
+			return err;
+		err = ra_acl_v2_write(gsw, RALINK_GSW_TBL_ACL_CTRL_WRITE,
+				      i, 0, 0);
+		if (err)
+			return err;
+		err = ra_acl_v2_write(gsw, RALINK_GSW_TBL_RATE_WRITE, i, 0, 0);
+		if (err)
+			return err;
+	}
+	list_for_each_entry(r, &gsw->acl_v2->rules, list) {
+		mask = 0;
+		for (j = 0; j < r->n; j++, pat++) {
+			err = ra_acl_v2_write(gsw, RALINK_GSW_TBL_ACL_WRITE, pat,
+					      r->pattern[j].data1, r->pattern[j].data2);
+			if (err)
+				return err;
+			mask |= BIT_ULL(pat);
+		}
+		err = ra_acl_v2_write(gsw, RALINK_GSW_TBL_ACL_CTRL_WRITE,
+				      idx, r->action[0], r->action[1]);
+		if (err)
+			return err;
+		err = ra_acl_v2_write(gsw, RALINK_GSW_TBL_ACL_MASK_WRITE,
+				      idx++, lower_32_bits(mask), upper_32_bits(mask));
+		if (err)
+			return err;
+		ports |= BIT(r->port);
+	}
+	for (; pat < RA_ACL_V2_UNUSED; pat++) {
+		err = ra_acl_v2_write(gsw, RALINK_GSW_TBL_ACL_WRITE, pat, 0, 0);
+		if (err)
+			return err;
+	}
+	ra_acl_v2_ports(gsw, ports);
+	return 0;
+}
+
+static void ra_acl_v2_insert(struct ra_acl_v2_state *acl,
+			     struct ra_acl_v2_rule *r)
+{
+	struct ra_acl_v2_rule *pos;
+
+	list_for_each_entry(pos, &acl->rules, list) {
+		if (pos->pref > r->pref) {
+			list_add_tail(&r->list, &pos->list);
+			return;
+		}
+	}
+	list_add_tail(&r->list, &acl->rules);
+}
+
+int ra_acl_v2_flower(struct ralink_port *port, struct flow_cls_offload *cls)
+{
+	struct ralink_gsw *gsw = port->fe->gsw;
+	struct ra_acl_v2_rule *r, *old = NULL, *new = NULL;
+	struct list_head *prev = NULL;
+	unsigned int n = 0, patterns = 0;
+	int err;
+
+	if (!ra_acl_v2_supported(gsw, port->id))
+		return -EOPNOTSUPP;
+	if (cls->command == FLOW_CLS_REPLACE) {
+		if (cls->common.chain_index || !tc_can_offload(port->ndev))
+			return -EOPNOTSUPP;
+		new = kzalloc(sizeof(*new), GFP_KERNEL);
+		if (!new)
+			return -ENOMEM;
+		new->port = port->id;
+		new->cookie = cls->cookie;
+		new->pref = cls->common.prio;
+		err = ra_acl_v2_parse(new, cls);
+		if (err)
+			goto free_new;
+	} else if (cls->command != FLOW_CLS_DESTROY) {
+		return -EOPNOTSUPP;
+	}
+	mutex_lock(&gsw->table_mutex);
+	if (gsw->acl_v2->failed) {
+		err = -EIO;
+		goto unlock;
+	}
+	list_for_each_entry(r, &gsw->acl_v2->rules, list) {
+		if (r->port == port->id && r->cookie == cls->cookie) {
+			old = r;
+			continue;
+		}
+		n++;
+		patterns += r->n;
+	}
+	if (!new && !old) {
+		err = -ENOENT;
+		goto unlock;
+	}
+	if (new && (n >= RA_ACL_V2_RULES ||
+		    patterns + new->n > RA_ACL_V2_UNUSED)) {
+		err = -ENOSPC;
+		goto unlock;
+	}
+	if (old) {
+		prev = old->list.prev;
+		list_del(&old->list);
+	}
+	if (new) {
+		if (old && old->pref == new->pref)
+			list_add(&new->list, prev);
+		else
+			ra_acl_v2_insert(gsw->acl_v2, new);
+	}
+	err = ra_acl_v2_sync(gsw);
+	if (err) {
+		if (new)
+			list_del(&new->list);
+		if (old)
+			list_add(&old->list, prev);
+		if (ra_acl_v2_sync(gsw)) {
+			gsw->acl_v2->failed = true;
+			dev_err(gsw->dev, "ACL restore failed; ACL bypassed until reprobe\n");
+		}
+		goto unlock;
+	}
+	kfree(old);
+	new = NULL;
+unlock:
+	mutex_unlock(&gsw->table_mutex);
+free_new:
+	kfree(new);
+	return err;
+}
+
+static void ra_acl_v2_release(void *data)
+{
+	struct ralink_gsw *gsw = data;
+	struct ra_acl_v2_rule *r, *tmp;
+
+	mutex_lock(&gsw->table_mutex);
+	ra_acl_v2_ports(gsw, 0);
+	list_for_each_entry_safe(r, tmp, &gsw->acl_v2->rules, list) {
+		list_del(&r->list);
+		kfree(r);
+	}
+	mutex_unlock(&gsw->table_mutex);
+}
+
+int ra_acl_v2_init(struct ralink_gsw *gsw)
+{
+	gsw->acl_v2 = devm_kzalloc(gsw->dev, sizeof(*gsw->acl_v2), GFP_KERNEL);
+	if (!gsw->acl_v2)
+		return -ENOMEM;
+	INIT_LIST_HEAD(&gsw->acl_v2->rules);
+	ra_acl_v2_ports(gsw, 0);
+	return devm_add_action_or_reset(gsw->dev, ra_acl_v2_release, gsw);
+}

@@ -15,6 +15,7 @@
 #include <linux/errno.h>
 
 struct ralink_fe_priv;
+struct ralink_port;
 struct ralink_gsw_switchdev;
 struct netlink_callback;
 struct sk_buff;
@@ -61,6 +62,18 @@ struct net_device;
 
 #define RALINK_RMC_FW_CPU_ONLY		6
 #define RALINK_RMC_TAG_CONSISTENT	1
+
+/* Per-port rate limit control (Programming Guide, 358/359). */
+#define RALINK_GSW_ERLCR(p)		(0x1040 + (p) * 0x100)
+#define RALINK_GSW_IRLCR(p)		(0x1080 + (p) * 0x100)
+#define RALINK_GSW_RL_EN		BIT(15)
+#define RALINK_GSW_RL_EXP		GENMASK(11, 8)
+#define RALINK_GSW_RL_MAN		GENMASK(6, 0)
+#define RALINK_GSW_GERLCR		0x1f80
+#define RALINK_GSW_GIRLCR		0x1ff0
+#define RALINK_GSW_RL_MFRM_EX		BIT(9)
+#define RALINK_GSW_RL_IPG_OP		BIT(8)
+#define RALINK_GSW_RL_IPG_BYTE		GENMASK(7, 0)
 
 /* Per-port registers */
 #define RALINK_GSW_PORT_BASE(p)		(0x2000 + ((p) * 0x100))
@@ -351,7 +364,10 @@ struct ralink_gsw_port {
 	phy_interface_t			interface;
 };
 
+struct ra_acl_v2_state;
+
 struct ralink_gsw {
+	struct ra_acl_v2_state		*acl_v2;
 	struct ralink_gsw_switchdev	*swdev;
 	struct device			*dev;
 	void __iomem			*base;
@@ -388,8 +404,26 @@ void ralink_gsw_rmw(struct ralink_gsw *gsw, u32 reg, u32 mask, u32 set);
 
 #if IS_ENABLED(CONFIG_RALINK_FE_GSW)
 int ralink_gsw_init(struct ralink_fe_priv *priv);
+int ralink_gsw_set_rate(struct ralink_port *port, bool ingress,
+			 u64 rate, u32 burst);
+static inline bool ralink_gsw_rate_supported(struct ralink_gsw *gsw, u8 id)
+{
+	return gsw && id < 5 && (gsw->user_port_mask & BIT(id)) &&
+	       gsw->ports[id].role == RALINK_GSW_PORT_EPHY;
+}
 void ralink_gsw_ppe_enable(struct ralink_gsw *gsw, bool enable);
 #else
+static inline bool ralink_gsw_rate_supported(struct ralink_gsw *gsw, u8 id)
+{
+	return false;
+}
+
+static inline int ralink_gsw_set_rate(struct ralink_port *port, bool ingress,
+				       u64 rate, u32 burst)
+{
+	return -EOPNOTSUPP;
+}
+
 static inline void ralink_gsw_ppe_enable(struct ralink_gsw *gsw, bool enable)
 {
 }

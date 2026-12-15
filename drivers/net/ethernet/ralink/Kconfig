@@ -60,6 +60,13 @@ config RALINK_FE_ACL_V1
 	  Enable the FE v1 policy table and ingress TC flower offload.
 	  This is independent of hardware flow offload (PPE FOE/NAT).
 
+config RALINK_FE_ACL_V2
+	bool "Ralink MT7620 GSW ACL hardware offload (experimental)"
+	depends on NET_RALINK && RALINK_FE_GSW
+	help
+	  Enable ingress TC flower offload on physical GSW ports,
+	  including external MAC ports. Independent of PPE and switchdev.
+
 config RALINK_FE_PPE
 	bool "Ralink PPE hardware offload"
 	depends on NET_RALINK

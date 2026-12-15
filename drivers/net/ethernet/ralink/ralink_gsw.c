@@ -29,6 +29,7 @@
 
 #include "ralink_gsw.h"
 #include "ralink_fe.h"
+#include "ra_acl_v2.h"
 
 void ralink_gsw_rmw(struct ralink_gsw *gsw, u32 reg, u32 mask, u32 set)
 {
@@ -735,6 +736,14 @@ static int ralink_gsw_hw_init(struct ralink_gsw *gsw)
 			       RALINK_GPC2_FE2SW_IPG,
 			       FIELD_PREP(RALINK_GPC2_FE2SW_IPG, 8));
 
+	/* Count all frames without adding wire overhead. */
+	ralink_gsw_rmw(gsw, RALINK_GSW_GERLCR,
+		       RALINK_GSW_RL_MFRM_EX | RALINK_GSW_RL_IPG_OP |
+		       RALINK_GSW_RL_IPG_BYTE, 0);
+	ralink_gsw_rmw(gsw, RALINK_GSW_GIRLCR,
+		       RALINK_GSW_RL_MFRM_EX | RALINK_GSW_RL_IPG_OP |
+		       RALINK_GSW_RL_IPG_BYTE, 0);
+
 	/* Quiesce and isolate all MACs before restarting the PHYs. */
 	ralink_gsw_setup_standalone(gsw);
 	ralink_gsw_setup_ephy_visibility(gsw);
@@ -801,6 +810,39 @@ static void ralink_gsw_port_tx_init(struct ralink_port *port)
 	port->tx_profile = RA_TX_STANDALONE;
 }
 
+/* Rates are bytes/sec; hardware uses MAN * 10^EXP kbps. */
+int ralink_gsw_set_rate(struct ralink_port *port, bool ingress,
+			 u64 rate, u32 burst)
+{
+	struct ralink_gsw *gsw = port->fe->gsw;
+	u32 val = 0, kbps, man, exp = 0;
+	u32 reg;
+
+	if (!ralink_gsw_rate_supported(gsw, port->id))
+		return -EOPNOTSUPP;
+	if (rate) {
+		if (rate < 125 || rate > 12500000)
+			return -ERANGE;
+		/* No programmable burst field; same experimental policy as TBF. */
+		if (ingress && (!burst || burst > U16_MAX))
+			return -EOPNOTSUPP;
+		kbps = (u32)rate / 125;
+		man = kbps;
+		while (man > 100) {
+			man /= 10;
+			exp++;
+		}
+		val = RALINK_GSW_RL_EN |
+		      FIELD_PREP(RALINK_GSW_RL_EXP, exp) |
+		      FIELD_PREP(RALINK_GSW_RL_MAN, man);
+	}
+	reg = ingress ? RALINK_GSW_IRLCR(port->id) :
+			RALINK_GSW_ERLCR(port->id);
+	ralink_gsw_rmw(gsw, reg, RALINK_GSW_RL_EN |
+		       RALINK_GSW_RL_EXP | RALINK_GSW_RL_MAN, val);
+	return 0;
+}
+
 static int ralink_gsw_add_port(struct ralink_fe_priv *priv,
 			      struct device_node *np, u32 id)
 {
@@ -833,6 +875,12 @@ static int ralink_gsw_add_port(struct ralink_fe_priv *priv,
 		strscpy(ndev->name, label, IFNAMSIZ);
 	else
 		snprintf(ndev->name, IFNAMSIZ, "lan%u", id);
+
+	if (ralink_gsw_rate_supported(gsw, id) ||
+	    ra_acl_v2_supported(gsw, id)) {
+		ndev->hw_features |= NETIF_F_HW_TC;
+		ndev->features |= NETIF_F_HW_TC;
+	}
 
 	return register_netdev(ndev);
 }
@@ -1002,6 +1050,10 @@ int ralink_gsw_init(struct ralink_fe_priv *priv)
 
 	priv->gsw = gsw;
 	ret = ralink_gsw_switchdev_init(priv);
+	if (ret)
+		return ret;
+
+	ret = ra_acl_v2_init(gsw);
 	if (ret)
 		return ret;
 
