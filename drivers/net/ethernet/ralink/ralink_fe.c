@@ -347,11 +347,21 @@ static inline void ralink_fe_tx_unmap_desc(struct ralink_fe_priv *priv,
 	u32 info2 = READ_ONCE(d->info2);
 	u8 m = *map;
 
+	/*
+	 * Both slots of the steering descriptor borrow existing DMA maps.
+	 * The suffix descriptor owns the single mapping of the skb head.
+	 */
+	if (m & RALINK_FE_TX_MAP_TAG_FIRST)
+		goto out;
+
 	if (TX2_DMA_SDL0_GET(info2)) {
 		dma_addr_t dma = (dma_addr_t)(u32)d->info1;
 		u16 len = TX2_DMA_SDL0_GET(info2);
 
-		if (m & RALINK_FE_TX_MAP0_PAGE)
+		if (m & RALINK_FE_TX_MAP_TAG_TAIL)
+			dma_unmap_single(priv->dev, dma - 2 * ETH_ALEN,
+					 len + 2 * ETH_ALEN, DMA_TO_DEVICE);
+		else if (m & RALINK_FE_TX_MAP0_PAGE)
 			dma_unmap_page(priv->dev, dma, len, DMA_TO_DEVICE);
 		else
 			dma_unmap_single(priv->dev, dma, len, DMA_TO_DEVICE);
@@ -367,6 +377,7 @@ static inline void ralink_fe_tx_unmap_desc(struct ralink_fe_priv *priv,
 			dma_unmap_single(priv->dev, dma, len, DMA_TO_DEVICE);
 	}
 
+out:
 	*map = 0;
 }
 
@@ -385,8 +396,7 @@ static void ralink_fe_vlan_put(struct ralink_fe_priv *priv, u16 ref)
 static inline unsigned int
 ralink_fe_tx_avail(struct ralink_fe_tx_ring *ring)
 {
-	return (ring->clean_idx - ring->cpu_idx - 1) &
-		RALINK_FE_TX_RING_MASK;
+	return (ring->clean_idx - ring->cpu_idx - 1) & ring->mask;
 }
 
 static void ralink_fe_tx_ring_init(struct ralink_fe_priv *priv, int q)
@@ -394,12 +404,12 @@ static void ralink_fe_tx_ring_init(struct ralink_fe_priv *priv, int q)
 	struct ralink_fe_tx_ring *ring = &priv->tx_ring[q];
 	int i;
 
-	for (i = 0; i < RALINK_FE_TX_RING_SIZE; i++) {
+	for (i = 0; i <= ring->mask; i++) {
 		struct ralink_fe_tx_desc *d = &ring->desc[i];
 
-		ring->skb[i] = NULL;
-		ring->map[i] = 0;
-		ring->vid_ref[i] = 0;
+		ring->buf[i].skb = NULL;
+		ring->buf[i].map = 0;
+		ring->buf[i].vid_ref = 0;
 
 		d->info1 = 0;
 		d->info3 = 0;
@@ -423,7 +433,7 @@ static void ralink_fe_program_rings(struct ralink_fe_priv *priv)
 
 		ralink_fe_tx_ring_init(priv, q);
 		ralink_fe_w32(priv, pdma->tx_base_ptr[q], ring->desc_dma);
-		ralink_fe_w32(priv, pdma->tx_max_cnt[q], RALINK_FE_TX_RING_SIZE);
+		ralink_fe_w32(priv, pdma->tx_max_cnt[q], ring->mask + 1);
 		ralink_fe_w32(priv, pdma->rst_idx, tx_rst[q]);
 		writel(0, priv->tx_ring[q].cpu_idx_reg);
 	}
@@ -476,17 +486,21 @@ static void ralink_fe_tx_ring_reset(struct ralink_fe_priv *priv, int q)
 {
 	struct ralink_fe_tx_ring *ring = &priv->tx_ring[q];
 	int i;
+	u16 didx;
 
-	for (i = 0; i < RALINK_FE_TX_RING_SIZE; i++) {
-		struct ralink_fe_tx_desc *d = &ring->desc[i];
+	for (i = 0; i <= ring->mask; i++) {
+		struct ralink_fe_tx_desc *d;
 
-		ralink_fe_tx_unmap_desc(priv, d, &ring->map[i]);
+		didx = (ring->clean_idx + i) & ring->mask;
+		d = &ring->desc[didx];
 
-		if (ring->skb[i]) {
-			ralink_fe_vlan_put(priv, ring->vid_ref[i]);
-			ring->vid_ref[i] = 0;
-			dev_kfree_skb_any(ring->skb[i]);
-			ring->skb[i] = NULL;
+		ralink_fe_tx_unmap_desc(priv, d, &ring->buf[didx].map);
+
+		if (ring->buf[didx].skb) {
+			ralink_fe_vlan_put(priv, ring->buf[didx].vid_ref);
+			ring->buf[didx].vid_ref = 0;
+			dev_kfree_skb_any(ring->buf[didx].skb);
+			ring->buf[didx].skb = NULL;
 		}
 
 		d->info1 = 0;
@@ -520,7 +534,7 @@ static void ralink_fe_tx_unwind_sg(struct ralink_fe_priv *priv,
 	int i;
 
 	for (i = 0; i < needed_desc; i++) {
-		u16 didx = (first_desc + i) & RALINK_FE_TX_RING_MASK;
+		u16 didx = (first_desc + i) & ring->mask;
 		struct ralink_fe_tx_desc *d = &ring->desc[didx];
 
 		/*
@@ -529,9 +543,9 @@ static void ralink_fe_tx_unwind_sg(struct ralink_fe_priv *priv,
 		 * Ownership stays with the CPU.
 		 */
 		WRITE_ONCE(d->info2, TX2_DMA_DONE | info2[i]);
-		ralink_fe_tx_unmap_desc(priv, d, &ring->map[didx]);
+		ralink_fe_tx_unmap_desc(priv, d, &ring->buf[didx].map);
 
-		ring->skb[didx] = NULL;
+		ring->buf[didx].skb = NULL;
 		d->info1 = 0;
 		d->info3 = 0;
 		d->info4 = 0;
@@ -715,10 +729,10 @@ ralink_fe_tx_xmit_linear(struct ralink_port *port,
 	if (unlikely(dma_mapping_error(priv->dev, dma)))
 		goto err_drop;
 
-	ring->map[first_desc] = 0;
-	ring->skb[first_desc] = skb;
-	ring->vid_ref[first_desc] = ref;
-	ring->tx_owner[first_desc] = owner;
+	ring->buf[first_desc].map = 0;
+	ring->buf[first_desc].skb = skb;
+	ring->buf[first_desc].vid_ref = ref;
+	ring->buf[first_desc].tx_owner = owner;
 
 	desc_info2 = TX2_DMA_SDL0(len) | TX2_DMA_LS0;
 
@@ -729,7 +743,7 @@ ralink_fe_tx_xmit_linear(struct ralink_port *port,
 	dma_wmb();
 	WRITE_ONCE(d->info2, desc_info2);
 
-	new_cpu = (first_desc + 1) & RALINK_FE_TX_RING_MASK;
+	new_cpu = (first_desc + 1) & ring->mask;
 	ring->cpu_idx = new_cpu;
 
 	return __netdev_tx_sent_queue(txq, skb->len,
@@ -744,21 +758,64 @@ err_drop:
 	return NETDEV_TX_OK;
 }
 
+/*
+ * SDMA has no CDM VLAN insertion. Use the same fixed VIDX/PCP
+ * selectors as the hardware path, with immutable tags in coherent memory.
+ */
+#define RALINK_FE_TAG_PRIOS 4
+
+struct ralink_fe_dma_tag {
+	__be16 tpid;
+	__be16 tci;
+};
+
+static int ralink_fe_tx_tags_init(struct ralink_fe_priv *priv)
+{
+	struct ralink_fe_dma_tag (*tag)[RALINK_FE_TAG_PRIOS];
+	int vidx, q;
+
+	tag = dmam_alloc_coherent(priv->dev,
+				  RALINK_FE_VLAN_SLOTS * sizeof(*tag),
+				  &priv->tx_tag_dma, GFP_KERNEL);
+	if (!tag)
+		return -ENOMEM;
+
+	for (vidx = 0; vidx < RALINK_FE_VLAN_SLOTS; vidx++)
+		for (q = 0; q < RALINK_FE_TAG_PRIOS; q++) {
+			tag[vidx][q].tpid = htons(ETH_P_8021Q);
+			tag[vidx][q].tci = htons(RALINK_ESW_PORT_VID(vidx) |
+						  (q << (VLAN_PRIO_SHIFT + 1)));
+		}
+
+	return 0;
+}
+
+static dma_addr_t ralink_fe_tx_tag_dma(struct ralink_fe_priv *priv,
+				      u32 info4)
+{
+	unsigned int vidx = FIELD_GET(TX4_DMA_VIDX, info4);
+	unsigned int q = FIELD_GET(TX4_DMA_VPRI, info4) >> 1;
+
+	return priv->tx_tag_dma +
+	       (vidx * RALINK_FE_TAG_PRIOS + q) * sizeof(struct ralink_fe_dma_tag);
+}
+
 static netdev_tx_t
 ralink_fe_tx_xmit_sg(struct ralink_port *port,
 		 struct ralink_fe_tx_ring *ring,
 		 struct netdev_queue *txq,
 		 struct sk_buff *skb, int q, u32 txinfo, u32 base_info,
-		 u16 ref, u8 owner)
+		 u16 ref, u8 owner, bool insert_tag)
 {
 	struct ralink_fe_priv *priv = port->fe;
 	struct skb_shared_info *shinfo = skb_shinfo(skb);
 	u16 first_desc = ring->cpu_idx;
 	u16 new_cpu;
 	u16 last_didx;
-	u32 info2[DIV_ROUND_UP(MAX_SKB_FRAGS + 1, 2)];
+	u32 info2[DIV_ROUND_UP(MAX_SKB_FRAGS + 3, 2)];
 	int nr_frags = shinfo->nr_frags;
-	int segs = 1 + nr_frags;
+	int head_segs = insert_tag ? 3 : 1;
+	int segs = head_segs + nr_frags;
 	int needed_desc = (segs + 1) >> 1;
 	u32 cont_info = txinfo;
 	int i, fidx;
@@ -772,43 +829,61 @@ ralink_fe_tx_xmit_sg(struct ralink_port *port,
 	 * two DMA segments, so a packet may span multiple descriptors.
 	 */
 	for (i = 0; i < needed_desc; i++) {
-		u16 didx = (first_desc + i) & RALINK_FE_TX_RING_MASK;
+		u16 didx = (first_desc + i) & ring->mask;
 
-		ring->map[didx] = 0;
-		ring->skb[didx] = NULL;
-		ring->vid_ref[didx] = 0;
+		ring->buf[didx].map = 0;
+		ring->buf[didx].skb = NULL;
+		ring->buf[didx].vid_ref = 0;
 		ring->desc[didx].info1 = 0;
 		ring->desc[didx].info3 = 0;
 		info2[i] = 0;
 	}
 
-	/* Head goes in slot0 of the first descriptor. */
+	/* Map the whole skb head once, even when it is split around a tag. */
 	{
-	struct ralink_fe_tx_desc *d = &ring->desc[first_desc];
-	dma_addr_t dma;
-	unsigned int len = skb_headlen(skb);
+		struct ralink_fe_tx_desc *d = &ring->desc[first_desc];
+		dma_addr_t dma;
+		unsigned int len = skb_headlen(skb);
 
-	if (unlikely(!len || len > FIELD_MAX(TX2_DMA_SDL0_MASK)))
-		goto err_drop;
+		if (unlikely(!len || len > FIELD_MAX(TX2_DMA_SDL0_MASK) ||
+			     (insert_tag && len < ETH_HLEN)))
+			goto err_drop;
 
-	dma = dma_map_single(priv->dev, skb->data, len, DMA_TO_DEVICE);
-	if (unlikely(dma_mapping_error(priv->dev, dma)))
-		goto err_drop;
+		dma = dma_map_single(priv->dev, skb->data, len, DMA_TO_DEVICE);
+		if (unlikely(dma_mapping_error(priv->dev, dma)))
+			goto err_drop;
 
-	d->info1 = (u32)dma;
-	d->info3 = 0;
-	d->info4 = txinfo;
-	info2[0] = TX2_DMA_SDL0(len);
+		d->info1 = (u32)dma;
+		d->info4 = txinfo;
+		last_didx = first_desc;
+
+		if (insert_tag) {
+			u16 didx = (first_desc + 1) & ring->mask;
+			struct ralink_fe_tx_desc *tail = &ring->desc[didx];
+
+			d->info3 = (u32)ralink_fe_tx_tag_dma(priv, base_info);
+			info2[0] = TX2_DMA_SDL0(2 * ETH_ALEN) |
+				   TX2_DMA_SDL1(VLAN_HLEN);
+			ring->buf[first_desc].map = RALINK_FE_TX_MAP_TAG_FIRST;
+
+			tail->info1 = (u32)(dma + 2 * ETH_ALEN);
+			tail->info4 = cont_info;
+			info2[1] = TX2_DMA_SDL0(len - 2 * ETH_ALEN);
+			ring->buf[didx].map = RALINK_FE_TX_MAP_TAG_TAIL;
+			last_didx = didx;
+			if (!nr_frags)
+				info2[1] |= TX2_DMA_LS0;
+		} else {
+			info2[0] = TX2_DMA_SDL0(len);
+		}
 	}
-
-	last_didx = first_desc;
 
 	for (fidx = 0; fidx < nr_frags; fidx++) {
 		skb_frag_t *f = &shinfo->frags[fidx];
-		int seg = fidx + 1;
+		int seg = fidx + head_segs;
 		int didx_off = seg >> 1;
 		bool last = (fidx == nr_frags - 1);
-		u16 didx = (first_desc + didx_off) & RALINK_FE_TX_RING_MASK;
+		u16 didx = (first_desc + didx_off) & ring->mask;
 		struct ralink_fe_tx_desc *d = &ring->desc[didx];
 		dma_addr_t dma;
 		unsigned int len = skb_frag_size(f);
@@ -821,13 +896,13 @@ ralink_fe_tx_xmit_sg(struct ralink_port *port,
 			goto err_unwind_sg;
 
 		if (seg & 1) {
-			ring->map[didx] |= RALINK_FE_TX_MAP1_PAGE;
+			ring->buf[didx].map |= RALINK_FE_TX_MAP1_PAGE;
 			d->info3 = (u32)dma;
 			info2[didx_off] |= TX2_DMA_SDL1(len);
 			if (last)
 				info2[didx_off] |= TX2_DMA_LS1;
 		} else {
-			ring->map[didx] |= RALINK_FE_TX_MAP0_PAGE;
+			ring->buf[didx].map |= RALINK_FE_TX_MAP0_PAGE;
 			d->info1 = (u32)dma;
 			info2[didx_off] |= TX2_DMA_SDL0(len);
 			if (last)
@@ -840,18 +915,18 @@ ralink_fe_tx_xmit_sg(struct ralink_port *port,
 	}
 
 	/* Completion frees skb from the last descriptor only. */
-	ring->skb[last_didx] = skb;
-	ring->vid_ref[last_didx] = ref;
-	ring->tx_owner[last_didx] = owner;
+	ring->buf[last_didx].skb = skb;
+	ring->buf[last_didx].vid_ref = ref;
+	ring->buf[last_didx].tx_owner = owner;
 	dma_wmb();
 
 	for (i = 0; i < needed_desc; i++) {
-		u16 didx = (first_desc + i) & RALINK_FE_TX_RING_MASK;
+		u16 didx = (first_desc + i) & ring->mask;
 
 	WRITE_ONCE(ring->desc[didx].info2, info2[i]);
 	}
 
-	new_cpu = (first_desc + needed_desc) & RALINK_FE_TX_RING_MASK;
+	new_cpu = (first_desc + needed_desc) & ring->mask;
 	ring->cpu_idx = new_cpu;
 
 	return __netdev_tx_sent_queue(txq, skb->len,
@@ -892,6 +967,7 @@ static netdev_tx_t ralink_fe_start_xmit(struct sk_buff *skb,
 	u8 owner = port->id * RALINK_MAX_TX_QUEUES + qid;
 	netdev_tx_t ret = NETDEV_TX_OK;
 	bool kick = true;
+	bool insert_tag = false;
 
 	spin_lock(&ring->lock);
 
@@ -911,8 +987,12 @@ static netdev_tx_t ralink_fe_start_xmit(struct sk_buff *skb,
 		goto drop;
 	}
 
-	if (skb->ip_summed == CHECKSUM_PARTIAL)
+	if (priv->soc->tx4_port == RA_TX4_NONE) {
+		insert_tag = priv->esw && (base_info & TX4_DMA_INSV);
+		txinfo = 0;
+	} else if (skb->ip_summed == CHECKSUM_PARTIAL) {
 		txinfo |= TX4_DMA_ICO | TX4_DMA_UCO | TX4_DMA_TCO;
+	}
 
 	if (skb_put_padto(skb, ETH_ZLEN)) {
 		skb = NULL;
@@ -937,16 +1017,20 @@ static netdev_tx_t ralink_fe_start_xmit(struct sk_buff *skb,
 		txinfo |= TX4_DMA_TSO;
 	}
 
-	needed = DIV_ROUND_UP(1 + skb_shinfo(skb)->nr_frags, 2);
+	if (insert_tag && unlikely(!pskb_may_pull(skb, ETH_HLEN)))
+		goto drop;
+
+	needed = DIV_ROUND_UP(1 + skb_shinfo(skb)->nr_frags +
+			      (insert_tag ? 2 : 0), 2);
 	if (unlikely(needed > ralink_fe_tx_avail(ring)))
 		goto drop;
 
-	if (likely(!skb_is_nonlinear(skb)))
+	if (likely(!insert_tag && !skb_is_nonlinear(skb)))
 		kick = ralink_fe_tx_xmit_linear(port, ring, txq, skb, q,
 					       txinfo, ref, owner);
 	else
 		kick = ralink_fe_tx_xmit_sg(port, ring, txq, skb, q,
-					   txinfo, base_info, ref, owner);
+					   txinfo, base_info, ref, owner, insert_tag);
 
 	if (ralink_fe_tx_avail(ring) < RALINK_FE_TX_STOP_RESERVE) {
 		ralink_fe_tx_stop_queues(priv, q);
@@ -1119,12 +1203,14 @@ static int ralink_fe_start(struct ralink_fe_priv *priv)
 	}
 
 	if (IS_ENABLED(CONFIG_RALINK_FE_ESW) && priv->esw) {
-		/* Fixed outer steering VIDs for ports and bridge domains. */
-		spin_lock_bh(&priv->vlan_lock);
-		for (q = 0; q < 2 * RALINK_ESW_CPU_PORT; q++)
-			ralink_fe_vlan_id_write_locked(priv, q,
-						       RALINK_ESW_PORT_VID(q));
-		spin_unlock_bh(&priv->vlan_lock);
+		/* SDMA uses immutable in-memory tags instead of CDM slots. */
+		if (priv->soc->tx4_port != RA_TX4_NONE) {
+			spin_lock_bh(&priv->vlan_lock);
+			for (q = 0; q < 2 * RALINK_ESW_CPU_PORT; q++)
+				ralink_fe_vlan_id_write_locked(priv, q,
+							       RALINK_ESW_PORT_VID(q));
+			spin_unlock_bh(&priv->vlan_lock);
+		}
 	} else {
 		memset(priv->vlan_idx, 0, VLAN_N_VID);
 		priv->vlan_next_idx = 0;
@@ -1831,10 +1917,9 @@ ralink_fe_tx_clean_q(struct ralink_fe_priv *priv, int q, int budget)
 
 	spin_lock(&ring->lock);
 
-	clean = ring->clean_idx & RALINK_FE_TX_RING_MASK;
+	clean = ring->clean_idx & ring->mask;
 
-	dtx = (readl(ring->dma_idx_reg) & 0x0fff) &
-		RALINK_FE_TX_RING_MASK;
+	dtx = (readl(ring->dma_idx_reg) & 0x0fff) & ring->mask;
 
 	dma_rmb();
 
@@ -1842,13 +1927,13 @@ ralink_fe_tx_clean_q(struct ralink_fe_priv *priv, int q, int budget)
 		struct ralink_fe_tx_desc *d = &ring->desc[clean];
 		struct sk_buff *skb;
 
-		ralink_fe_tx_unmap_desc(priv, d, &ring->map[clean]);
+		ralink_fe_tx_unmap_desc(priv, d, &ring->buf[clean].map);
 
 		WRITE_ONCE(d->info2, TX2_DMA_DONE);
 
-		skb = ring->skb[clean];
+		skb = ring->buf[clean].skb;
 		if (skb) {
-			u8 owner = ring->tx_owner[clean];
+			u8 owner = ring->buf[clean].tx_owner;
 			u8 id = owner / RALINK_MAX_TX_QUEUES;
 			u8 qid = owner % RALINK_MAX_TX_QUEUES;
 			struct ralink_tx_completed *c;
@@ -1858,9 +1943,9 @@ ralink_fe_tx_clean_q(struct ralink_fe_priv *priv, int q, int budget)
 			c->packets++;
 			c->bytes += skb->len;
 
-			ralink_fe_vlan_put(priv, ring->vid_ref[clean]);
-			ring->vid_ref[clean] = 0;
-			ring->skb[clean] = NULL;
+			ralink_fe_vlan_put(priv, ring->buf[clean].vid_ref);
+			ring->buf[clean].vid_ref = 0;
+			ring->buf[clean].skb = NULL;
 
 			bytes += skb->len;
 			pkts++;
@@ -1868,7 +1953,7 @@ ralink_fe_tx_clean_q(struct ralink_fe_priv *priv, int q, int budget)
 			consume_skb(skb);
 		}
 
-		clean = (clean + 1) & RALINK_FE_TX_RING_MASK;
+		clean = (clean + 1) & ring->mask;
 	}
 
 	ring->clean_idx = clean;
@@ -2039,14 +2124,28 @@ static void ralink_fe_cleanup_page_pools(struct ralink_fe_priv *priv)
 
 static int ralink_fe_alloc_desc(struct ralink_fe_priv *priv)
 {
-	int q;
+	unsigned int tx_size = RALINK_FE_TX_RING_SIZE;
+	int q, err;
+
+	if (priv->soc->tx4_port == RA_TX4_NONE) {
+		err = ralink_fe_tx_tags_init(priv);
+		if (err)
+			return err;
+
+		tx_size = RALINK_FE_TX_RING_SIZE_SG;
+	}
 
 	for (q = 0; q < priv->txqs; q++) {
 		struct ralink_fe_tx_ring *ring = &priv->tx_ring[q];
 
+		ring->mask = tx_size - 1;
+		ring->buf = devm_kcalloc(priv->dev, tx_size,
+					 sizeof(*ring->buf), GFP_KERNEL);
+		if (!ring->buf)
+			return -ENOMEM;
+
 		ring->desc = dmam_alloc_coherent(priv->dev,
-			sizeof(struct ralink_fe_tx_desc) *
-			RALINK_FE_TX_RING_SIZE,
+			sizeof(struct ralink_fe_tx_desc) * tx_size,
 			&ring->desc_dma, GFP_KERNEL);
 		if (!ring->desc)
 			return -ENOMEM;
@@ -2813,6 +2912,7 @@ static const struct ralink_fe_soc_data rt3883_data = {
 
 static const struct ralink_fe_soc_data rt5350_data = {
 	.name = "rt5350",
+	.init = ralink_esw_init,
 	.esw_per_vlan_untag = true,
 	.reg_map = &pdma_v2_regs,
 	.pdma_bt_size = PDMA_BT_SIZE_8WORDS,
@@ -2877,6 +2977,7 @@ static const struct ralink_fe_soc_data mt7620_data = {
 
 static const struct ralink_fe_soc_data mt76x8_data = {
 	.name = "mt76x8",
+	.init = ralink_esw_init,
 	.esw_per_vlan_untag = true,
 	.reg_map = &pdma_v2_regs,
 	.pdma_bt_size = PDMA_BT_SIZE_16WORDS,

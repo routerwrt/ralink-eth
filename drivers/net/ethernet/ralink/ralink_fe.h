@@ -10,14 +10,16 @@
 
 /* --- configurable --- */
 #define RALINK_FE_TX_RING_SIZE		128
+#define RALINK_FE_TX_RING_SIZE_SG	256
 #define RALINK_FE_RX_RING_SIZE		256
 
 #define RALINK_FE_NAPI_RX		64
 #define RALINK_FE_NAPI_TX		64
 #define RALINK_FE_TX_POLL_QUANTUM	8
 
-#define RALINK_FE_TX_STOP_RESERVE	16
-#define RALINK_FE_TX_WAKE_THRESH	16
+#define RALINK_FE_TX_STOP_RESERVE	\
+	max_t(unsigned int, 16, DIV_ROUND_UP(MAX_SKB_FRAGS + 3, 2))
+#define RALINK_FE_TX_WAKE_THRESH	RALINK_FE_TX_STOP_RESERVE
 
 #define RALINK_MAX_PORTS		8
 #define RALINK_MAX_TX_RINGS		4
@@ -25,7 +27,6 @@
 #define RALINK_FE_VLAN_SLOTS		16
 
 /* Power-of-2 masks */
-#define RALINK_FE_TX_RING_MASK        (RALINK_FE_TX_RING_SIZE - 1)
 #define RALINK_FE_RX_RING_MASK        (RALINK_FE_RX_RING_SIZE - 1)
 
 /* explicit headroom, independent from RALINK_FE_MAX_DMA_LEN */
@@ -276,6 +277,9 @@ struct ralink_fe_rx_desc {
 /* ---- private ---- */
 #define RALINK_FE_TX_MAP0_PAGE  BIT(0)
 #define RALINK_FE_TX_MAP1_PAGE  BIT(1)
+/* The first descriptor borrows both addresses; the suffix owns the head map. */
+#define RALINK_FE_TX_MAP_TAG_FIRST BIT(2)
+#define RALINK_FE_TX_MAP_TAG_TAIL  BIT(3)
 
 enum ra_tx4_port {
 	RA_TX4_NONE = 0,
@@ -389,6 +393,13 @@ struct ralink_fe_tx_stats {
 	u32			ring_full;
 };
 
+struct ralink_fe_tx_buf {
+	struct sk_buff *skb;
+	u16 vid_ref; /* VID + 1, on last desc */
+	u8 map;
+	u8 tx_owner; /* port * 8 + qid */
+};
+
 struct ralink_fe_tx_ring {
 	struct ralink_fe_tx_desc    *desc;
 	dma_addr_t            desc_dma;
@@ -398,14 +409,12 @@ struct ralink_fe_tx_ring {
 
 	u32                cpu_idx;
 	u32                clean_idx;
+	u16                mask;
 	spinlock_t            lock;
 
 	struct ralink_fe_tx_stats    tstats;
 
-	struct sk_buff            *skb[RALINK_FE_TX_RING_SIZE];
-	u8                map[RALINK_FE_TX_RING_SIZE];
-	u16               vid_ref[RALINK_FE_TX_RING_SIZE]; /* VID + 1, on last desc */
-	u8                tx_owner[RALINK_FE_TX_RING_SIZE]; /* port * 8 + qid */
+	struct ralink_fe_tx_buf *buf;
 };
 
 /* RX buffer (full page) */
@@ -512,6 +521,7 @@ struct ralink_fe_priv {
 	u8				*vlan_idx;
 	u16				*vlan_inflight;
 	u8				vlan_next_idx;
+	dma_addr_t			tx_tag_dma;
 	spinlock_t			vlan_lock;
 
 	const struct ralink_fe_soc_data	*soc;
