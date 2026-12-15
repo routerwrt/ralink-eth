@@ -196,7 +196,8 @@ ra_ppe_v1_resolve_output(struct ra_ppe *ppe,
 	if (!port || ppe->fe->gsw)
 		return -EOPNOTSUPP;
 
-	if (IS_ENABLED(CONFIG_RALINK_FE_ESW) && ppe->fe->esw) {
+	if (IS_ENABLED(CONFIG_RALINK_FE_ESW) && ppe->fe->esw &&
+	    !ppe->fe->esw->passthrough) {
 #if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
 		u16 bridge_vid = READ_ONCE(ppe->fe->esw->bridge_vid[port->id]);
 
@@ -248,13 +249,16 @@ ra_ppe_v1_resolve_output(struct ra_ppe *ppe,
 		goto pppoe;
 	}
 
-	/*
-	 * Native GMACs use one-based hardware destination port numbers.
-	 */
-	if (!ppe->fe->soc->num_gmacs)
-		return -EOPNOTSUPP;
+	/* The P5 conduit still uses GDMA2, but needs no steering VID. */
+	if (IS_ENABLED(CONFIG_RALINK_FE_ESW) && ppe->fe->esw) {
+		out->dp = 2;
+	} else {
+		/* Native GMACs use one-based destination port numbers. */
+		if (!ppe->fe->soc->num_gmacs)
+			return -EOPNOTSUPP;
 
-	out->dp = port->sp;
+		out->dp = port->sp;
+	}
 
 	/*
 	 * Translate logical flower VLAN operations directly into

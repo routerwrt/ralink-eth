@@ -6,6 +6,7 @@
 #include <linux/kernel.h>
 
 #include "ralink_fe.h"
+#include "ralink_esw.h"
 #include "ra_ppe.h"
 #include "ra_ppe_offload.h"
 #include "ra_ppe_v1_foe.h"
@@ -138,7 +139,7 @@ static void ra_ppe_v1_config_engine(struct ra_ppe *ppe)
 	      RA_PPE_DPRI_EN |
 	      FIELD_PREP(RA_PPE_RED_MODE_MASK, 1);
 
-	if (ppe->fe->esw)
+	if (ppe->fe->esw && !ppe->fe->esw->passthrough)
 		val |= RA_PPE_REG_VPRI;
 
 	ra_ppe_m32(ppe, RA_REG_PPE_GLO_CFG, mask, val);

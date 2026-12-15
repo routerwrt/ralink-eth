@@ -12,6 +12,7 @@
 #include <linux/build_bug.h>
 
 #include "ralink_fe.h"
+#include "ralink_esw.h"
 #include "ra_ppe_v1_regs.h"
 #include "ra_acl_v1.h"
 
@@ -475,8 +476,6 @@ int ra_acl_v1_init(struct ralink_fe_priv *priv)
 	ralink_fe_w32(priv, RA_REG_UP_MAP_VPRI, 0x76543210);
 	ralink_fe_m32(priv, RA_REG_UP_RES, RA_UP_AUP_MASK,
 		      FIELD_PREP(RA_UP_AUP_MASK, 7));
-	ralink_fe_m32(priv, RA_REG_PPE_GLO_CFG,
-		      RA_PPE_REG_VPRI, RA_PPE_REG_VPRI);
 
 	acl->initialized = true;
 	priv->acl_v1 = acl;
@@ -501,6 +500,8 @@ static void ra_acl_v1_set_gdma_fwd(struct ralink_fe_priv *priv, bool enable)
 
 void ra_acl_v1_start(struct ralink_fe_priv *priv)
 {
+	u32 val = RA_PPE_GLO_EN | FIELD_PREP(RA_PPE_RED_MODE_MASK, 1);
+
 	if (!priv->acl_v1 || priv->ppe)
 		return;
 
@@ -509,9 +510,12 @@ void ra_acl_v1_start(struct ralink_fe_priv *priv)
 		      RA_PPE_FUC_FOE | RA_PPE_FMC_FOE | RA_PPE_FBC_FOE |
 		      RA_PPE_IPV4_NAT_EN | RA_PPE_IPV4_NAPT_EN |
 		      RA_PPE_IPV6_FOE_EN | RA_PPE_IPV6_PE_EN, 0);
+	/* Do not regenerate the customer PCP on a transparent conduit. */
+	if (!priv->esw || !priv->esw->passthrough)
+		val |= RA_PPE_REG_VPRI;
 	ralink_fe_m32(priv, RA_REG_PPE_GLO_CFG,
-		      RA_PPE_GLO_EN | RA_PPE_RED_MODE_MASK,
-		      RA_PPE_GLO_EN | FIELD_PREP(RA_PPE_RED_MODE_MASK, 1));
+		      RA_PPE_GLO_EN | RA_PPE_RED_MODE_MASK | RA_PPE_REG_VPRI,
+		      val);
 	ra_acl_v1_set_gdma_fwd(priv, true);
 }
 

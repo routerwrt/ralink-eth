@@ -479,8 +479,23 @@ static void ralink_esw_setup_standalone(struct ralink_esw *esw)
 {
 	u8 cpu = BIT(esw->cpu_port);
 	u8 ports = esw->user_port_mask;
+	u8 untag = ports;
+	u8 double_tag = ports;
+	u32 special_tag = RALINK_ESW_SGC2_CPU_TPID_EN |
+		FIELD_PREP(RALINK_ESW_SGC2_TX_CPU_TPID_BIT_MAP, cpu);
 	u32 poc2, pfc1, pfc1_mask;
 	int i;
+
+	/*
+	 * P5-only conduit: insert and remove the private outer PVID
+	 * inside the switch in both directions. Preserve customer tags.
+	 * No CPU special TPID or in-band steering is required.
+	 */
+	if (esw->passthrough) {
+		untag |= cpu;
+		double_tag |= cpu;
+		special_tag = 0;
+	}
 
 	/* Disable all ports during table initialization. */
 	ralink_esw_rmw(esw, RALINK_ESW_POC0,
@@ -502,7 +517,7 @@ static void ralink_esw_setup_standalone(struct ralink_esw *esw)
 
 	/*
 	 * External ports insert an outer PVID, preserving customer tags.
-	 * Use the RX special TPID to identify the source port.
+	 * Steering mode uses the RX special TPID to identify the source port.
 	 *
 	 * All ports are initially standalone. LAN_PMAP is updated
 	 * when ports join or leave a bridge.
@@ -518,16 +533,14 @@ static void ralink_esw_setup_standalone(struct ralink_esw *esw)
 		       RALINK_ESW_SGC2_P6_RXFC_QUE_EN |
 		       RALINK_ESW_SGC2_P6_TXFC_WL_EN |
 		       RALINK_ESW_SGC2_P6_TXFC_QUE_EN |
-		       RALINK_ESW_SGC2_CPU_TPID_EN |
-		       FIELD_PREP(RALINK_ESW_SGC2_TX_CPU_TPID_BIT_MAP,
-				  cpu) |
+		       special_tag |
 		       FIELD_PREP(RALINK_ESW_SGC2_DOUBLE_TAG_EN,
-				  ports));
+				  double_tag));
 
 	/*
 	 * Use best-effort port priority by default.
 	 * Disable DSCP classification and preserve all CPU egress queues.
-	 * Enable PCP-based classification on CPU ingress for TX steering.
+	 * Enable PCP-based classification on CPU ingress in steering mode.
 	 *
 	 * User-port VLAN classification follows bridge VLAN filtering.
 	 */
@@ -536,7 +549,8 @@ static void ralink_esw_setup_standalone(struct ralink_esw *esw)
 		    RALINK_ESW_PFC1_EN_VLAN |
 		    RALINK_ESW_PFC1_IGMP_SNOOP;
 
-	pfc1 = FIELD_PREP(RALINK_ESW_PFC1_EN_VLAN, cpu);
+	pfc1 = esw->passthrough ? 0 :
+		FIELD_PREP(RALINK_ESW_PFC1_EN_VLAN, cpu);
 
 	for (i = 0; i < RALINK_ESW_NUM_PORTS; i++) {
 		if (!((ports | cpu) & BIT(i)))
@@ -575,7 +589,7 @@ static void ralink_esw_setup_standalone(struct ralink_esw *esw)
 	if (esw->per_vlan_untag)
 		poc2 |= RALINK_ESW_POC2_PER_VLAN_UNTAG_EN;
 	else
-		poc2 |= FIELD_PREP(RALINK_ESW_POC2_UNTAG_EN, ports);
+		poc2 |= FIELD_PREP(RALINK_ESW_POC2_UNTAG_EN, untag);
 
 	ralink_esw_rmw(esw, RALINK_ESW_POC2,
 		       RALINK_ESW_POC2_DIS_UC_PAUSE |
@@ -595,11 +609,15 @@ static void ralink_esw_setup_standalone(struct ralink_esw *esw)
 			continue;
 
 		ralink_esw_vlan_write(esw, i, RALINK_ESW_PORT_VID(i),
-				      cpu | BIT(i), BIT(i));
+				      cpu | BIT(i), untag & (cpu | BIT(i)));
 		ralink_esw_port_pvid_set(esw, i, RALINK_ESW_PORT_VID(i));
 		ralink_esw_port_set_force_mode(esw, i, true);
 		ralink_esw_port_set_link(esw, i, false);
 	}
+
+	if (esw->passthrough)
+		ralink_esw_port_pvid_set(esw, esw->cpu_port,
+				       RALINK_ESW_PORT_VID(5));
 
 	ralink_esw_port_set_force_mode(esw, esw->cpu_port, true);
 	ralink_esw_port_set_speed(esw, esw->cpu_port, esw->cpu_speed);
@@ -795,6 +813,15 @@ ralink_esw_tx_profiles[RALINK_ESW_CPU_PORT][RA_TX_PROFILES]
 	ESW_TX_PORT(5),
 };
 
+/* A transparent P5 conduit is a normal Ethernet netdev, not a switch port. */
+static const struct ralink_tx_queue ralink_esw_passthrough_txq[] = {
+	{
+		.info4 = FIELD_PREP_CONST(TX4_DMA_PN_MASK, 2) |
+			 FIELD_PREP_CONST(TX4_DMA_QN_MASK, 0),
+		.ring = 0,
+	},
+};
+
 static int ralink_esw_add_port(struct ralink_fe_priv *priv,
 			       struct device_node *np, u32 id)
 {
@@ -813,10 +840,15 @@ static int ralink_esw_add_port(struct ralink_fe_priv *priv,
 	port->interface = esw->interface[id];
 	port->sp = id;
 	port->mac_ops = &ralink_esw_phylink_mac_ops;
-	port->tx_profiles[RA_TX_STANDALONE] =
+	if (esw->passthrough) {
+		port->tx_profiles[RA_TX_STANDALONE] = ralink_esw_passthrough_txq;
+		port->tx_profiles[RA_TX_BRIDGED] = ralink_esw_passthrough_txq;
+	} else {
+		port->tx_profiles[RA_TX_STANDALONE] =
 				ralink_esw_tx_profiles[id][RA_TX_STANDALONE];
-	port->tx_profiles[RA_TX_BRIDGED] =
+		port->tx_profiles[RA_TX_BRIDGED] =
 				ralink_esw_tx_profiles[id][RA_TX_BRIDGED];
+	}
 	port->tx_profile = RA_TX_STANDALONE;
 
 	config = &port->phylink_config;
@@ -826,13 +858,18 @@ static int ralink_esw_add_port(struct ralink_fe_priv *priv,
 	__set_bit(port->interface, config->supported_interfaces);
 
 	/*
-	 * Customer tags are inserted by the stack;
-	 * CDM is reserved for steering.
+	 * In steering mode customer tags are inserted by the stack;
+	 * CDM is reserved for steering. In passthrough it can insert CTAGs.
 	 */
-	ndev->hw_features &= ~NETIF_F_HW_VLAN_CTAG_TX;
-	ndev->features &= ~NETIF_F_HW_VLAN_CTAG_TX;
-	ndev->vlan_features &= ~NETIF_F_HW_VLAN_CTAG_TX;
-	ndev->max_mtu = ETH_DATA_LEN;
+	if (!esw->passthrough) {
+		ndev->hw_features &= ~NETIF_F_HW_VLAN_CTAG_TX;
+		ndev->features &= ~NETIF_F_HW_VLAN_CTAG_TX;
+		ndev->vlan_features &= ~NETIF_F_HW_VLAN_CTAG_TX;
+		ndev->max_mtu = ETH_DATA_LEN;
+	} else {
+		/* Leave room for the switch's private outer tag and the FCS. */
+		ndev->max_mtu = RALINK_ESW_MAX_MTU;
+	}
 	if (!of_property_read_string(np, "label", &label))
 		strscpy(ndev->name, label, IFNAMSIZ);
 	else if (!esw->passthrough)
@@ -950,6 +987,12 @@ int ralink_esw_init(struct ralink_fe_priv *priv)
 		return dev_err_probe(dev, ret, "invalid ESW topology\n");
 
 	priv->esw = esw;
+
+	/* In passthrough the FE receives ordinary 802.1Q frames. */
+	if (esw->passthrough &&
+	    (priv->soc->rx_csum_ctrl_set & GDM_TCI_81XX))
+		ralink_fe_m32(priv, priv->soc->rx_csum_ctrl, GDM_TCI_81XX, 0);
+
 	ralink_esw_setup_standalone(esw);
 
 	ret = ralink_esw_mdio_register(esw);

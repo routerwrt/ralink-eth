@@ -979,7 +979,8 @@ static netdev_tx_t ralink_fe_start_xmit(struct sk_buff *skb,
 		goto out;
 	}
 
-	if (IS_ENABLED(CONFIG_RALINK_FE_ESW) && priv->esw) {
+	if (IS_ENABLED(CONFIG_RALINK_FE_ESW) && priv->esw &&
+	    !priv->esw->passthrough) {
 		if (ralink_esw_tx_prepare(port, &skb, &base_info))
 			goto drop;
 		txinfo = base_info;
@@ -988,7 +989,8 @@ static netdev_tx_t ralink_fe_start_xmit(struct sk_buff *skb,
 	}
 
 	if (priv->soc->tx4_port == RA_TX4_NONE) {
-		insert_tag = priv->esw && (base_info & TX4_DMA_INSV);
+		insert_tag = priv->esw && !priv->esw->passthrough &&
+			     (base_info & TX4_DMA_INSV);
 		txinfo = 0;
 	} else if (skb->ip_summed == CHECKSUM_PARTIAL) {
 		txinfo |= TX4_DMA_ICO | TX4_DMA_UCO | TX4_DMA_TCO;
@@ -1202,7 +1204,8 @@ static int ralink_fe_start(struct ralink_fe_priv *priv)
 			goto err_release_rings;
 	}
 
-	if (IS_ENABLED(CONFIG_RALINK_FE_ESW) && priv->esw) {
+	if (IS_ENABLED(CONFIG_RALINK_FE_ESW) && priv->esw &&
+	    !priv->esw->passthrough) {
 		/* SDMA uses immutable in-memory tags instead of CDM slots. */
 		if (priv->soc->tx4_port != RA_TX4_NONE) {
 			spin_lock_bh(&priv->vlan_lock);
@@ -1555,6 +1558,8 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q)
 	struct page *page;
 	dma_addr_t dma;
 	u32 rxinfo2, rxinfo4, len;
+	bool esw_steering = IS_ENABLED(CONFIG_RALINK_FE_ESW) && priv->esw &&
+			    !priv->esw->passthrough;
 	int ret = 0;
 	u8 sp;
 
@@ -1566,7 +1571,7 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q)
 	rxinfo4 = READ_ONCE(d->info4);
 	len = RX2_DMA_SDL0_GET(rxinfo2);
 
-	if (unlikely(len < VLAN_ETH_HLEN ||
+	if (unlikely(len < (esw_steering ? VLAN_ETH_HLEN : ETH_HLEN) ||
 		     len > RALINK_FE_MAX_DMA_LEN)) {
 		ralink_fe_rxq_drop(priv, q);
 		page = b->page;
@@ -1603,11 +1608,14 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q)
 	}
 
 	/* ESW may need the outer special tag to identify the source port. */
-	if (IS_ENABLED(CONFIG_RALINK_FE_ESW) && priv->esw)
+	if (esw_steering)
 		goto rx_build_skb;
 
 	/* Resolve the receiving port. */
-	if (priv->rx4_sp_direct) {
+	if (IS_ENABLED(CONFIG_RALINK_FE_ESW) && priv->esw) {
+		/* The only enabled user port in passthrough is P5. */
+		port = READ_ONCE(priv->ports[5]);
+	} else if (priv->rx4_sp_direct) {
 		sp = priv->rx4_v2 ? RX4_V2_SP_GET(rxinfo4) :
 			   RX4_V1_SP_GET(rxinfo4);
 
@@ -1653,7 +1661,7 @@ rx_build_skb:
 	skb_reserve(skb, RALINK_FE_RX_HEADROOM_BYTES);
 	skb_put(skb, len);
 
-	if (IS_ENABLED(CONFIG_RALINK_FE_ESW) && priv->esw) {
+	if (esw_steering) {
 		port = ralink_esw_rx_port(priv, skb);
 		if (unlikely(!port)) {
 			ralink_fe_rxq_drop(priv, q);
