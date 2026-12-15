@@ -1436,20 +1436,6 @@ static void ralink_fe_get_stats64(struct net_device *ndev,
 	}
 }
 
-static int ralink_fe_setup_tc(struct net_device *dev,
-		  enum tc_setup_type type, void *type_data)
-{
-	struct ralink_fe_priv *priv = ralink_fe_netdev_priv(dev);
-
-	switch (type) {
-	case TC_SETUP_BLOCK:
-		return ralink_fe_tc_setup_block(dev, type_data);
-	case TC_SETUP_FT:
-		return ra_ppe_setup_tc(priv->ppe, type_data);
-	default:
-		return -EOPNOTSUPP;
-	}
-}
 
 #if IS_ENABLED(CONFIG_RALINK_GSW_SWITCHDEV) || IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
 static int ralink_fe_get_port_parent_id(struct net_device *ndev,

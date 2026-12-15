@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* TC flower frontend for Ralink FE v1 ACL. */
+/* Ralink FE TC frontend. */
 #include <linux/errno.h>
 #include <linux/etherdevice.h>
 #include <linux/if_ether.h>
@@ -10,8 +10,11 @@
 #include <net/pkt_cls.h>
 
 #include "ralink_fe.h"
-#include "ra_acl_v1.h"
+#include "ra_ppe.h"
 #include "ralink_fe_tc.h"
+
+#if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
+#include "ra_acl_v1.h"
 
 struct ralink_fe_flower {
 	u8 ingress_port;
@@ -322,33 +325,48 @@ static int ralink_fe_flower(struct ralink_port *port,
 	return err;
 }
 
-static int ralink_fe_tc_block_cb(enum tc_setup_type type, void *type_data,
-				 void *cb_priv)
-{
-	if (type != TC_SETUP_CLSFLOWER)
-		return -EOPNOTSUPP;
+#endif
 
-	return ralink_fe_flower(cb_priv, type_data);
+static LIST_HEAD(ralink_fe_block_cb_list);
+
+static int ralink_fe_tc_block_cb(enum tc_setup_type type, void *type_data,
+                                 void *cb_priv)
+{
+#if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
+	if (type == TC_SETUP_CLSFLOWER)
+		return ralink_fe_flower(cb_priv, type_data);
+#endif
+	return -EOPNOTSUPP;
 }
 
-int ralink_fe_tc_setup_block(struct net_device *dev, struct flow_block_offload *f)
+static int ralink_fe_tc_setup_block(struct net_device *dev,
+                                    struct flow_block_offload *f)
 {
 	struct ralink_port *port = netdev_priv(dev);
-	struct ra_acl_v1_state *acl = port->fe->acl_v1;
 
-	if (!acl)
-		return -EOPNOTSUPP;
-
-	/*
-	 * Bind with this port as the callback context; a shared TC block
-	 * may present the same flower cookie on multiple ingress ports.
-	 */
+#if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
 	if (f->command == FLOW_BLOCK_BIND &&
-	    ralink_fe_acl_ingress_port(port) < 0) {
-		NL_SET_ERR_MSG_MOD(f->extack, "Unsupported ACLv1 ingress port");
+	    (!port->fe->acl_v1 || ralink_fe_acl_ingress_port(port) < 0))
+		return -EOPNOTSUPP;
+#else
+	if (f->command == FLOW_BLOCK_BIND)
+		return -EOPNOTSUPP;
+#endif
+	return flow_block_cb_setup_simple(f, &ralink_fe_block_cb_list,
+					  ralink_fe_tc_block_cb, port, port, true);
+}
+
+int ralink_fe_setup_tc(struct net_device *dev,
+		  enum tc_setup_type type, void *type_data)
+{
+	struct ralink_fe_priv *priv = ralink_fe_netdev_priv(dev);
+
+	switch (type) {
+	case TC_SETUP_BLOCK:
+		return ralink_fe_tc_setup_block(dev, type_data);
+	case TC_SETUP_FT:
+		return ra_ppe_setup_tc(priv->ppe, type_data);
+	default:
 		return -EOPNOTSUPP;
 	}
-
-	return flow_block_cb_setup_simple(f, &acl->block_cb_list,
-					  ralink_fe_tc_block_cb, port, port, true);
 }
