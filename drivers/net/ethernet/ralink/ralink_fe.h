@@ -337,6 +337,7 @@ struct ra_ppe_match_data {
 };
 
 struct ralink_fe_priv;
+struct ra_acl_v1_state;
 struct ralink_gsw;
 struct ralink_esw;
 
@@ -375,6 +376,7 @@ struct ralink_fe_soc_data {
 	u32            mac_adr_l;
 	u32            mac_adr_h;
 
+	bool           has_acl_v1;
 	u32            foe_entries;
 };
 
@@ -500,6 +502,8 @@ struct ralink_fe_priv {
 	struct ralink_gsw		*gsw;
 	struct ralink_esw		*esw;
 	struct ra_ppe			*ppe;
+	struct ra_acl_v1_state		*acl_v1;
+	spinlock_t			reg_lock;
 	u8				ppe_reason_unbind_rate;
 	u8				ppe_reason_keepalive;
 
@@ -548,6 +552,7 @@ extern const struct ethtool_ops ralink_fe_ethtool_ops;
 
 u32 ralink_fe_r32(struct ralink_fe_priv *priv, u32 reg);
 void ralink_fe_w32(struct ralink_fe_priv *priv, u32 reg, u32 val);
+void ralink_fe_m32(struct ralink_fe_priv *priv, u32 reg, u32 mask, u32 val);
 
 void ralink_fe_port_set_queues(struct ralink_port *port, bool bridged);
 void ralink_fe_port_set_tx_profile(struct ralink_port *port, u8 profile);

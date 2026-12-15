@@ -110,27 +110,36 @@ static void ra_ppe_v1_enable_foe(struct ra_ppe *ppe, bool enable)
 static void ra_ppe_v1_config_engine(struct ra_ppe *ppe)
 {
 	u32 mask, val;
+	int i;
+
+	/* DSCP -> UP, eight consecutive DSCP values per UP. */
+	for (i = 0; i < 8; i++)
+		ra_ppe_w32(ppe, RA_REG_DSCP0_7_MAP_UP + i * 4,
+			   i * 0x11111111U);
+
+	/* Prefer DSCP over other priority sources. */
+	ra_ppe_w32(ppe, RA_REG_UP_RES,
+		   FIELD_PREP(RA_UP_DUP_MASK, 7));
+
+	/* UP -> PCP, identity mapping. */
+	ra_ppe_w32(ppe, RA_REG_UP_MAP_VPRI, 0x76543210);
+
+	/* PPE uses GDMA queues 0-2, leaving Q3 available. */
+	ra_ppe_w32(ppe, RA_REG_UP_MAP_AC, 0x0000a500);
 
 	mask = RA_PPE_TTL0_DROP |
-//	       RA_PPE_VPRI_EN |
-//	       RA_PPE_DPRI_EN |
-//	       RA_PPE_ACL_PRI_EN |
+	       RA_PPE_VPRI_EN |
+	       RA_PPE_DPRI_EN |
+	       RA_PPE_REG_VPRI |
+	       RA_PPE_REG_DSCP |
 	       RA_PPE_RED_MODE_MASK;
 
-	/*
-	 * PPEv1 vendor defaults:
-	 *
-	 * TTL0_DROP = 0:
-	 *	TTL-expired packets are sent to the CPU instead of being
-	 *	dropped silently by PPE.
-	 *
-	 * VPRI/DPRI/ACL priority handling is enabled and RED mode is 1.
-	 */
-	val = 0 |
-//	      RA_PPE_VPRI_EN |
-//	      RA_PPE_DPRI_EN |
-//	      RA_PPE_ACL_PRI_EN |
+	val = RA_PPE_VPRI_EN |
+	      RA_PPE_DPRI_EN |
 	      FIELD_PREP(RA_PPE_RED_MODE_MASK, 1);
+
+	if (ppe->fe->esw)
+		val |= RA_PPE_REG_VPRI;
 
 	ra_ppe_m32(ppe, RA_REG_PPE_GLO_CFG, mask, val);
 }
@@ -305,28 +314,6 @@ static void ra_ppe_v1_foe_clear_all(struct ra_ppe *ppe)
 	dma_wmb();
 }
 
-static void ra_ppe_v1_acl_init(struct ra_ppe *ppe)
-{
-	u32 mask = RA_PPE_FUC_ACL |
-		   RA_PPE_FBC_ACL |
-		   RA_PPE_FMC_ACL;
-
-	ra_ppe_m32(ppe, RA_REG_PPE_FLOW_SET, mask, 0);
-	ra_ppe_w32(ppe, RA_REG_PPE_PRE_ACL, 0);
-	ra_ppe_m32(ppe, RA_REG_PPE_FLOW_SET, mask, mask);
-
-	ra_ppe_w32(ppe, RA_REG_PPE_PRE_MTR, 0x01800180);
-	ra_ppe_w32(ppe, RA_REG_PPE_PRE_AC, 0x01a001a0);
-	ra_ppe_w32(ppe, RA_REG_PPE_POST_MTR, 0x01c001c0);
-	ra_ppe_w32(ppe, RA_REG_PPE_POST_AC, 0x01e001e0);
-
-	ra_ppe_w32(ppe, RA_REG_UP_MAP_VPRI, 0x76543210);
-	ra_ppe_w32(ppe, RA_REG_UP_RES, 0x00007000);
-
-	mask = RA_PPE_REG_VPRI | RA_PPE_ACL_PRI_EN;
-	ra_ppe_m32(ppe, RA_REG_PPE_GLO_CFG, mask, mask);
-}
-
 static int ra_ppe_v1_start(struct ra_ppe *ppe)
 {
 	struct ra_ppe_v1_foe_config cfg;
@@ -367,8 +354,6 @@ static int ra_ppe_v1_start(struct ra_ppe *ppe)
 
 	ra_ppe_v1_config_foe(ppe, &cfg);
 	ra_ppe_v1_config_engine(ppe);
-
-	ra_ppe_v1_acl_init(ppe);
 
 	/*
 	 * Ensure coherent table initialization is globally visible before

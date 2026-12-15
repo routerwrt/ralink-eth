@@ -8,6 +8,8 @@ ralink-fe-$(CONFIG_RALINK_ESW_SWITCHDEV) += ralink_esw_switchdev.o
 ralink-fe-$(CONFIG_RALINK_FE_GSW) += ralink_gsw.o
 ralink-fe-$(CONFIG_RALINK_GSW_SWITCHDEV) += ralink_gsw_switchdev.o
 
+ralink-fe-$(CONFIG_RALINK_FE_ACL_V1) += ra_acl_v1.o ralink_fe_tc.o
+
 ralink-fe-$(CONFIG_RALINK_FE_PPE) += ra_ppe.o
 ralink-fe-$(CONFIG_RALINK_FE_PPE) += ra_ppe_offload.o
 

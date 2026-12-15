@@ -187,6 +187,10 @@ enum ra_ppe_v1_cpu_reason {
 #define RA_REG_UP_MAP_VPRI      0x028c
 #define RA_REG_POLICY_TABLE     0x1000
 
+#define RA_REG_DSCP0_7_MAP_UP	0x0260
+#define RA_REG_UP_MAP_AC	0x02a0
+#define RA_UP_DUP_MASK		GENMASK(10, 8)
+
 #define RA_PPE_FBC_ACL          BIT(5)
 #define RA_PPE_FMC_ACL          BIT(13)
 #define RA_PPE_FUC_ACL          BIT(21)

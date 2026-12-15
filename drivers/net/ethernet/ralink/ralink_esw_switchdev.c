@@ -838,6 +838,7 @@ static int ralink_esw_bridge_join(struct ralink_esw_switchdev *swdev,
 				  struct netlink_ext_ack *extack)
 {
 	struct ralink_esw_bridge_port *p = &swdev->ports[port->id];
+	struct ralink_esw *esw = swdev->fe->esw;
 	int err, slot;
 
 	if (p->bridge)
@@ -891,6 +892,9 @@ static int ralink_esw_bridge_join(struct ralink_esw_switchdev *swdev,
 		return -EIO;
 	}
 	ralink_fe_port_set_tx_profile(port, RA_TX_BRIDGED);
+	ralink_esw_rmw(esw, RALINK_ESW_SGC2,
+	       RALINK_ESW_SGC2_LAN_PMAP_BIT(port->id),
+	       RALINK_ESW_SGC2_LAN_PMAP_BIT(port->id));
 	ralink_fe_port_set_queues(port, true);
 
 	return 0;
@@ -901,6 +905,7 @@ static void ralink_esw_bridge_leave(struct ralink_esw_switchdev *swdev,
 {
 	struct ralink_esw_bridge_port *p = &swdev->ports[port->id];
 	struct net_device *bridge = p->bridge;
+	struct ralink_esw *esw = swdev->fe->esw;
 	struct ralink_esw_fdb *fdb, *tmp;
 	bool last = true;
 	int i;
@@ -931,6 +936,8 @@ static void ralink_esw_bridge_leave(struct ralink_esw_switchdev *swdev,
 	swdev->replaying = false;
 	memset(p, 0, sizeof(*p));
 	ralink_fe_port_set_tx_profile(port, RA_TX_STANDALONE);
+	ralink_esw_rmw(esw, RALINK_ESW_SGC2,
+	       RALINK_ESW_SGC2_LAN_PMAP_BIT(port->id), 0);
 	ralink_fe_port_set_queues(port, false);
 }
 

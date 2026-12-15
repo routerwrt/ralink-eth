@@ -9,6 +9,11 @@
 #include "ra_ppe.h"
 #include "ra_ppe_offload.h"
 
+void ra_ppe_m32(struct ra_ppe *ppe, u32 reg, u32 mask, u32 val)
+{
+	ralink_fe_m32(ppe->fe, reg, mask, val);
+}
+
 int ra_ppe_start(struct ra_ppe *ppe)
 {
 	if (!ppe || !ppe->ops)
@@ -62,7 +67,6 @@ int ra_ppe_init(struct ralink_fe_priv *priv)
 	ppe->foe_entry_size = ppe->ops->foe_entry_size;
 
 	spin_lock_init(&ppe->lock);
-	spin_lock_init(&ppe->reg_lock);
 	/*
 	 * Software flow state must exist before packets can ever be routed
 	 * through PPE.

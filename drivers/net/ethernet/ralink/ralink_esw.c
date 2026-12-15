@@ -479,19 +479,33 @@ static void ralink_esw_setup_standalone(struct ralink_esw *esw)
 {
 	u8 cpu = BIT(esw->cpu_port);
 	u8 ports = esw->user_port_mask;
+	u32 poc2, pfc1, pfc1_mask;
 	int i;
-	u32 poc2;
 
 	/* Disable all ports during table initialization. */
 	ralink_esw_rmw(esw, RALINK_ESW_POC0,
-		       RALINK_ESW_POC0_DIS_PORT_MASK, RALINK_ESW_POC0_DIS_PORT_MASK);
+		       RALINK_ESW_POC0_DIS_PORT_MASK,
+		       RALINK_ESW_POC0_DIS_PORT_MASK);
 
-	/* Internal CPU port 6; keep the working DSA host flooding policy. */
-	ralink_esw_w32(esw, RALINK_ESW_SOCPC, RALINK_ESW_SOCPC_CRC_PADDING);
+	/*
+	 * Initialize buffer thresholds to their hardware defaults.
+	 * Use equal-weight WRR for all four CoS queues.
+	 */
+	ralink_esw_w32(esw, RALINK_ESW_FCT0, 0xffc86e5a);
+	ralink_esw_w32(esw, RALINK_ESW_FCT1, 0x00000014);
+	ralink_esw_w32(esw, RALINK_ESW_PFC0, 0x0f001111);
+	ralink_esw_w32(esw, RALINK_ESW_PFC2, 0x03030303);
+
+	/* Internal CPU port 6; keep the working host flooding policy. */
+	ralink_esw_w32(esw, RALINK_ESW_SOCPC,
+		      RALINK_ESW_SOCPC_CRC_PADDING);
 
 	/*
 	 * External ports insert an outer PVID, preserving customer tags.
 	 * Use the RX special TPID to identify the source port.
+	 *
+	 * All ports are initially standalone. LAN_PMAP is updated
+	 * when ports join or leave a bridge.
 	 */
 	ralink_esw_rmw(esw, RALINK_ESW_SGC2,
 		       RALINK_ESW_SGC2_P6_RXFC_QUE_EN |
@@ -505,16 +519,34 @@ static void ralink_esw_setup_standalone(struct ralink_esw *esw)
 		       RALINK_ESW_SGC2_P6_TXFC_WL_EN |
 		       RALINK_ESW_SGC2_P6_TXFC_QUE_EN |
 		       RALINK_ESW_SGC2_CPU_TPID_EN |
-		       FIELD_PREP(RALINK_ESW_SGC2_TX_CPU_TPID_BIT_MAP, cpu) |
-		       FIELD_PREP(RALINK_ESW_SGC2_DOUBLE_TAG_EN, ports));
+		       FIELD_PREP(RALINK_ESW_SGC2_TX_CPU_TPID_BIT_MAP,
+				  cpu) |
+		       FIELD_PREP(RALINK_ESW_SGC2_DOUBLE_TAG_EN,
+				  ports));
 
-	ralink_esw_rmw(esw, RALINK_ESW_PFC1,
-		       RALINK_ESW_PFC1_CPU_USE_Q1_EN |
-		       RALINK_ESW_PFC1_EN_TOS |
-		       RALINK_ESW_PFC1_EN_VLAN |
-		       RALINK_ESW_PFC1_PRIORITY_OPTION |
-		       RALINK_ESW_PFC1_IGMP_SNOOP,
-		       FIELD_PREP(RALINK_ESW_PFC1_EN_VLAN, cpu));
+	/*
+	 * Use best-effort port priority by default.
+	 * Disable DSCP classification and preserve all CPU egress queues.
+	 * Enable PCP-based classification on CPU ingress for TX steering.
+	 *
+	 * User-port VLAN classification follows bridge VLAN filtering.
+	 */
+	pfc1_mask = RALINK_ESW_PFC1_CPU_USE_Q1_EN |
+		    RALINK_ESW_PFC1_EN_TOS |
+		    RALINK_ESW_PFC1_EN_VLAN |
+		    RALINK_ESW_PFC1_IGMP_SNOOP;
+
+	pfc1 = FIELD_PREP(RALINK_ESW_PFC1_EN_VLAN, cpu);
+
+	for (i = 0; i < RALINK_ESW_NUM_PORTS; i++) {
+		if (!((ports | cpu) & BIT(i)))
+			continue;
+
+		pfc1_mask |= RALINK_ESW_PFC1_PORT_PRI_MASK(i);
+		pfc1 |= RALINK_ESW_PFC1_PORT_PRI_VAL(i, 1);
+	}
+
+	ralink_esw_rmw(esw, RALINK_ESW_PFC1, pfc1_mask, pfc1);
 
 	ralink_esw_rmw(esw, RALINK_ESW_SGC,
 		       RALINK_ESW_SGC_BKOFF_ALG |
@@ -575,8 +607,10 @@ static void ralink_esw_setup_standalone(struct ralink_esw *esw)
 	ralink_esw_port_set_pause(esw, esw->cpu_port, true, true);
 	ralink_esw_port_set_link(esw, esw->cpu_port, true);
 
-	ralink_esw_rmw(esw, RALINK_ESW_POC0, RALINK_ESW_POC0_DIS_PORT_MASK,
-		       FIELD_PREP(RALINK_ESW_POC0_DIS_PORT_MASK, ~(ports | cpu) & 0x7f));
+	ralink_esw_rmw(esw, RALINK_ESW_POC0,
+		       RALINK_ESW_POC0_DIS_PORT_MASK,
+		       FIELD_PREP(RALINK_ESW_POC0_DIS_PORT_MASK,
+				  ~(ports | cpu) & 0x7f));
 }
 
 #if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)

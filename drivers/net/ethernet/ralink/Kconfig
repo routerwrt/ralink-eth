@@ -52,6 +52,14 @@ config RALINK_GSW_SWITCHDEV
 	  Without this option, GSW ports remain available
 	  as independent network interfaces.
 
+config RALINK_FE_ACL_V1
+	bool "Ralink FE v1 ACL hardware offload"
+	depends on NET_RALINK
+	depends on SOC_RT288X || SOC_RT305X || SOC_RT3883
+	help
+	  Enable the FE v1 policy table and ingress TC flower offload.
+	  This is independent of hardware flow offload (PPE FOE/NAT).
+
 config RALINK_FE_PPE
 	bool "Ralink PPE hardware offload"
 	depends on NET_RALINK

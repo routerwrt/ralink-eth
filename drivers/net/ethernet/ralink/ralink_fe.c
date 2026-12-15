@@ -26,6 +26,8 @@
 #include "ralink_gsw.h"
 #include "ralink_esw.h"
 #include "ra_ppe.h"
+#include "ra_acl_v1.h"
+#include "ralink_fe_tc.h"
 
 static const struct net_device_ops ralink_fe_netdev_ops;
 
@@ -37,6 +39,19 @@ u32 ralink_fe_r32(struct ralink_fe_priv *priv, u32 reg)
 void ralink_fe_w32(struct ralink_fe_priv *priv, u32 reg, u32 val)
 {
 	writel(val, priv->base + reg);
+}
+
+/* PPE and ACL share FLOW_SET, GLO_CFG and GDMA forwarding registers. */
+void ralink_fe_m32(struct ralink_fe_priv *priv, u32 reg, u32 mask, u32 val)
+{
+	unsigned long flags;
+	u32 data;
+
+	spin_lock_irqsave(&priv->reg_lock, flags);
+	data = ralink_fe_r32(priv, reg);
+	data = (data & ~mask) | (val & mask);
+	ralink_fe_w32(priv, reg, data);
+	spin_unlock_irqrestore(&priv->reg_lock, flags);
 }
 
 static void ralink_fe_irq_enable(struct ralink_fe_priv *priv, u32 mask)
@@ -979,7 +994,7 @@ static void ralink_fe_setup_netdev(struct net_device *ndev,
 
 	ndev->features = ndev->hw_features;
 	ndev->vlan_features = ndev->hw_features;
-	if (priv->ppe) {
+	if (priv->ppe || priv->acl_v1) {
 		ndev->hw_features |= NETIF_F_HW_TC;
 		ndev->features |= NETIF_F_HW_TC;
 	}
@@ -1138,6 +1153,9 @@ static int ralink_fe_start(struct ralink_fe_priv *priv)
 			ralink_gsw_ppe_enable(priv->gsw, true);
 	}
 
+	if (!priv->ppe)
+		ra_acl_v1_start(priv);
+
 	ralink_fe_dma_enable(priv);
 	ralink_fe_irq_enable(priv, priv->irq_mask_all);
 
@@ -1187,6 +1205,8 @@ static void ralink_fe_stop(struct ralink_fe_priv *priv)
 
 	if (IS_ENABLED(CONFIG_RALINK_FE_PPE) && priv->ppe)
 		ra_ppe_stop(priv->ppe);
+	if (!priv->ppe)
+		ra_acl_v1_stop(priv);
 
 	if (ralink_fe_dma_disable(priv)) {
 		dev_err(priv->dev, "DMA did not stop cleanly\n");
@@ -1332,10 +1352,9 @@ static int ralink_fe_setup_tc(struct net_device *dev,
 {
 	struct ralink_fe_priv *priv = ralink_fe_netdev_priv(dev);
 
-	if (!priv->ppe)
-		return -EOPNOTSUPP;
-
 	switch (type) {
+	case TC_SETUP_BLOCK:
+		return ralink_fe_tc_setup_block(dev, type_data);
 	case TC_SETUP_FT:
 		return ra_ppe_setup_tc(priv->ppe, type_data);
 	default:
@@ -2457,6 +2476,7 @@ static int ralink_fe_probe(struct platform_device *pdev)
 	if (!priv->vlan_inflight)
 		return -ENOMEM;
 
+	spin_lock_init(&priv->reg_lock);
 	spin_lock_init(&priv->vlan_lock);
 	spin_lock_init(&priv->irq_lock);
 
@@ -2536,6 +2556,11 @@ static int ralink_fe_probe(struct platform_device *pdev)
 		goto err_irq;
 #endif
 
+	/* Policy state has its own lifetime, regardless of FOE allocation. */
+	err = ra_acl_v1_init(priv);
+	if (err)
+		goto err_irq;
+
 	/* Initialize frontend and register physical netdevs. */
 	err = soc->init(priv);
 	if (err)
@@ -2548,6 +2573,7 @@ static int ralink_fe_probe(struct platform_device *pdev)
 
 err_irq:
 	ralink_fe_unregister_ports(priv);
+	ra_acl_v1_deinit(priv);
 	if (IS_ENABLED(CONFIG_RALINK_FE_PPE)) {
 		ra_ppe_deinit(priv->ppe);
 		priv->ppe = NULL;
@@ -2576,6 +2602,7 @@ static void ralink_fe_remove(struct platform_device *pdev)
 	struct ralink_fe_priv *priv = platform_get_drvdata(pdev);
 
 	ralink_fe_unregister_ports(priv);
+	ra_acl_v1_deinit(priv);
 	if (IS_ENABLED(CONFIG_RALINK_FE_PPE)) {
 		ra_ppe_deinit(priv->ppe);
 		priv->ppe = NULL;
@@ -2714,6 +2741,7 @@ static const struct ralink_fe_soc_data rt2880_data = {
 	.mac_adr_l = 0x002c,
 	.mac_adr_h = 0x0030,
 
+	.has_acl_v1 = true,
 	.foe_entries = 1024,
 };
 
@@ -2745,6 +2773,7 @@ static const struct ralink_fe_soc_data rt305x_data = {
 	.mac_adr_l = 0x002c,
 	.mac_adr_h = 0x0030,
 
+	.has_acl_v1 = true,
 	.foe_entries = 4096,
 };
 
@@ -2778,6 +2807,7 @@ static const struct ralink_fe_soc_data rt3883_data = {
 	.mac_adr_l = 0x002c,
 	.mac_adr_h = 0x0030,
 
+	.has_acl_v1 = true,
 	.foe_entries = 4096,
 };
 

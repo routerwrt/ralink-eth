@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Ralink PPEv1 pre-ACL bring-up; not HNATv2 or GSW ACL. */
+/* Ralink FE v1 pre-ACL; independent of the FOE/NAT table. */
 #include <linux/bits.h>
 #include <linux/bitfield.h>
 #include <linux/errno.h>
 #include <linux/err.h>
+#include <linux/device.h>
 #include <linux/etherdevice.h>
 #include <linux/kernel.h>
 #include <linux/slab.h>
 #include <linux/list.h>
 #include <linux/build_bug.h>
 
-#include "ra_ppe.h"
+#include "ralink_fe.h"
 #include "ra_ppe_v1_regs.h"
 #include "ra_acl_v1.h"
 
@@ -28,34 +29,35 @@ static const struct ra_acl_v1_layout ra_acl_v1_layout = {
 	.post_account = { .start = 480, .end = 512 },
 };
 
-static void ra_acl_v1_set_range(struct ra_ppe *ppe, u16 start, u16 end)
+static void ra_acl_v1_set_range(struct ralink_fe_priv *priv, u16 start, u16 end)
 {
-	ra_ppe_m32(ppe, RA_REG_PPE_FLOW_SET,
+	ralink_fe_m32(priv, RA_REG_PPE_FLOW_SET,
 			RA_PPE_FUC_ACL | RA_PPE_FBC_ACL | RA_PPE_FMC_ACL,
 			0);
 
-	ra_ppe_w32(ppe, RA_REG_PPE_PRE_ACL, (u32)start | ((u32)end << 16));
+	ralink_fe_w32(priv, RA_REG_PPE_PRE_ACL, (u32)start | ((u32)end << 16));
 
-	ra_ppe_m32(ppe, RA_REG_PPE_FLOW_SET,
-			RA_PPE_FUC_ACL | RA_PPE_FBC_ACL | RA_PPE_FMC_ACL,
-			RA_PPE_FUC_ACL | RA_PPE_FBC_ACL | RA_PPE_FMC_ACL);
-
-	pr_info("ACL table: start %d, end %d\n", start, end);
+	ralink_fe_m32(priv, RA_REG_PPE_GLO_CFG, RA_PPE_ACL_PRI_EN,
+		      start != end ? RA_PPE_ACL_PRI_EN : 0);
+	if (start != end)
+		ralink_fe_m32(priv, RA_REG_PPE_FLOW_SET,
+			      RA_PPE_FUC_ACL | RA_PPE_FBC_ACL | RA_PPE_FMC_ACL,
+			      RA_PPE_FUC_ACL | RA_PPE_FBC_ACL | RA_PPE_FMC_ACL);
 }
 
 /* Empty reserved ranges: hardware uses [start, end) boundaries. */
-static void ra_acl_v1_disable_aux(struct ra_ppe *ppe)
+static void ra_acl_v1_disable_aux(struct ralink_fe_priv *priv)
 {
 	const struct ra_acl_v1_layout *l = &ra_acl_v1_layout;
 
 	/* Preserve FOE and ACL enable bits. */
-	ra_ppe_w32(ppe, RA_REG_PPE_PRE_MTR,
+	ralink_fe_w32(priv, RA_REG_PPE_PRE_MTR,
 		    (u32)l->pre_meter.start | ((u32)l->pre_meter.start << 16));
-	ra_ppe_w32(ppe, RA_REG_PPE_PRE_AC,
+	ralink_fe_w32(priv, RA_REG_PPE_PRE_AC,
 		    (u32)l->pre_account.start | ((u32)l->pre_account.start << 16));
-	ra_ppe_w32(ppe, RA_REG_PPE_POST_MTR,
+	ralink_fe_w32(priv, RA_REG_PPE_POST_MTR,
 		    (u32)l->post_meter.start | ((u32)l->post_meter.start << 16));
-	ra_ppe_w32(ppe, RA_REG_PPE_POST_AC,
+	ralink_fe_w32(priv, RA_REG_PPE_POST_AC,
 		    (u32)l->post_account.start | ((u32)l->post_account.start << 16));
 }
 
@@ -93,15 +95,18 @@ static int ra_acl_v1_encode(const struct ra_acl_v1_rule *rule,
 		case RA_ACL_V1_L2_OTHER: {
 			const struct ra_acl_v1_l2_other *k = &rule->key.l2_other;
 			flags = FIELD_PREP(RA_ACL_L2_VID, k->vid);
-			if (k->vid > 4095)
+			if (k->vid > 4095 ||
+			    (k->match_special_tag && k->match_ethertype))
 				return -EINVAL;
 			if (k->match_vid) flags |= RA_ACL_L2_V;
 			if (k->match_special_tag) flags |= RA_ACL_L2_S;
 			if (k->match_ethertype) flags |= RA_ACL_L2_E;
 			if (k->match_pppoe) flags |= RA_ACL_L2_P;
-			entry->payload.l2_other.flags_vid = flags;
-			entry->payload.l2_other.ethertype_or_ppp_proto = k->ethertype_or_ppp_proto;
-			entry->payload.l2_other.pppoe_session = k->pppoe_session;
+			entry->payload.l2_other.flags_vid = cpu_to_le16(flags);
+			entry->payload.l2_other.ethertype_or_ppp_proto =
+				cpu_to_le16(k->ethertype_or_ppp_proto);
+			entry->payload.l2_other.pppoe_session =
+				cpu_to_le16(k->pppoe_session);
 			break;
 		}
 		default:
@@ -123,23 +128,23 @@ static int ra_acl_v1_encode(const struct ra_acl_v1_rule *rule,
 				FIELD_PREP(RA_ACL_L3_RANGE_E, 32 - k->prefix_len) |
 				FIELD_PREP(RA_ACL_L3_SEG, k->segment);
 			if (k->ipv4) flags |= RA_ACL_L3_V4;
-			entry->payload.l3_ip.addr = k->addr;
-			entry->payload.l3_ip.range_flags = flags;
+			entry->payload.l3_ip.addr = cpu_to_le32(k->addr);
+			entry->payload.l3_ip.range_flags = cpu_to_le16(flags);
 			break;
 		}
 		case RA_ACL_V1_L3_QOS: {
 			const struct ra_acl_v1_l3_qos *k = &rule->key.l3_qos;
 			if (k->tos_start > k->tos_end)
 				return -EINVAL;
-			entry->payload.l3_qos.tos =
+			entry->payload.l3_qos.tos = cpu_to_le32(
 				FIELD_PREP(RA_ACL_L3_TOS_START, k->tos_start) |
-				FIELD_PREP(RA_ACL_L3_TOS_END, k->tos_end);
+				FIELD_PREP(RA_ACL_L3_TOS_END, k->tos_end));
 			flags = k->ipv4 ? RA_ACL_L3_QOS_V4 : 0;
 			if (k->fragment_offset_zero) flags |= RA_ACL_L3_FOZ;
 			if (k->more_fragments) flags |= RA_ACL_L3_MF;
 			if (k->match_fragment_offset) flags |= RA_ACL_L3_FOV;
 			if (k->match_more_fragments) flags |= RA_ACL_L3_MFV;
-			entry->payload.l3_qos.frag_flags = flags;
+			entry->payload.l3_qos.frag_flags = cpu_to_le16(flags);
 			break;
 		}
 		default:
@@ -159,8 +164,8 @@ static int ra_acl_v1_encode(const struct ra_acl_v1_rule *rule,
 		    k->tcp_op > RA_ACL_V1_TCP_NOT_IN_SET ||
 		    k->tcp_flags > 63 || k->tcp_mask > 63)
 			return -EINVAL;
-		entry->payload.l4.port_start = k->start;
-		entry->payload.l4.port_end = k->end;
+		entry->payload.l4.port_start = cpu_to_le16(k->start);
+		entry->payload.l4.port_end = cpu_to_le16(k->end);
 		flags = FIELD_PREP(RA_ACL_L4_TU, k->proto);
 		if (k->proto == RA_ACL_V1_L4_IP_PROTO) {
 			flags |= FIELD_PREP(RA_ACL_L4_IP_PROTO, k->ip_proto);
@@ -170,7 +175,7 @@ static int ra_acl_v1_encode(const struct ra_acl_v1_rule *rule,
 			flags |= FIELD_PREP(RA_ACL_L4_TCP_FOP, RA_ACL_V1_TCP_EQ) |
 				 FIELD_PREP(RA_ACL_L4_TCP_FM, 0x3f);
 		}
-		entry->payload.l4.proto_flags = flags;
+		entry->payload.l4.proto_flags = cpu_to_le16(flags);
 		break;
 	}
 	default:
@@ -201,8 +206,8 @@ static int ra_acl_v1_compile(const struct ra_acl_v1_rule *conditions,
 		     conditions[i].dir == RA_ACL_V1_L3_DIP) &&
 		    !conditions[i].key.l3_ip.prefix_len)
 			return -EINVAL; /* Caller must omit unrestricted /0. */
-		if (conditions[i].or_next)
-			return -EOPNOTSUPP; /* AND chains only for now. */
+		if (i == n - 1 && conditions[i].or_next)
+			return -EINVAL;
 		err = ra_acl_v1_encode(&conditions[i], &entries[i]);
 		if (err)
 			return err;
@@ -210,16 +215,18 @@ static int ra_acl_v1_compile(const struct ra_acl_v1_rule *conditions,
 			entries[i].control = RA_ACL_EE |
 				FIELD_PREP(RA_ACL_FPN, fpn) |
 				FIELD_PREP(RA_ACL_UP, up);
-		/* Intermediate entries: EE=0, LOGIC=0 (AND). */
+		else if (conditions[i].or_next)
+			entries[i].control = RA_ACL_LOGIC;
+		/* Intermediate entries: EE=0, LOGIC=0 (AND) or 1 (OR). */
 	}
 	return 0;
 }
 
-static void ra_acl_v1_write_entry(struct ra_ppe *ppe, u16 slot,
+static void ra_acl_v1_write_entry(struct ralink_fe_priv *priv, u16 slot,
 				  const struct ra_acl_v1_entry *entry)
 {
 	u32 reg = RA_REG_POLICY_TABLE + (u32)slot * sizeof(*entry);
-	u32 words[2];
+	__le32 words[2];
 
 	static_assert(sizeof(struct ra_acl_v1_entry) == RA_ACL_ENTRY_SIZE);
 	static_assert(__alignof__(struct ra_acl_v1_entry) >= 4);
@@ -230,46 +237,44 @@ static void ra_acl_v1_write_entry(struct ra_ppe *ppe, u16 slot,
 	/* Aligned entry; memcpy avoids strict-aliasing violations. */
 
 	memcpy(words, entry, sizeof(words));
-	ra_ppe_w32(ppe, reg, words[0]);
-	ra_ppe_w32(ppe, reg + 4, words[1]);
-	
-	pr_info("ACL HW entry: %08x %08x\n", words[0], words[1]);
+	ralink_fe_w32(priv, reg, le32_to_cpu(words[0]));
+	ralink_fe_w32(priv, reg + 4, le32_to_cpu(words[1]));
 }
 
 /* Caller serializes configuration operations; no packet-path locking. */
 static struct ra_acl_v1_node *ra_acl_v1_find(struct ra_acl_v1_state *acl,
-					      u64 cookie)
+					      u8 port, u64 cookie)
 {
 	struct ra_acl_v1_node *node;
 
 	list_for_each_entry(node, &acl->rules, list)
-		if (node->cookie == cookie)
+		if (node->port == port && node->cookie == cookie)
 			return node;
 	return NULL;
 }
 
-static void ra_acl_v1_write_entries(struct ra_ppe *ppe, u16 slot,
+static void ra_acl_v1_write_entries(struct ralink_fe_priv *priv, u16 slot,
 				    const struct ra_acl_v1_node *node)
 {
 	unsigned int i;
 
 	for (i = 0; i < node->nentries; i++)
-		ra_acl_v1_write_entry(ppe, slot + i, &node->entries[i]);
+		ra_acl_v1_write_entry(priv, slot + i, &node->entries[i]);
 }
 
 /* The list is authoritative and already sorted by TC preference. */
-static void ra_acl_v1_rebuild(struct ra_ppe *ppe)
+static void ra_acl_v1_rebuild(struct ralink_fe_priv *priv)
 {
-	struct ra_acl_v1_state *acl = &ppe->acl_v1;
+	struct ra_acl_v1_state *acl = priv->acl_v1;
 	struct ra_acl_v1_node *node;
 	u8 next = acl->active ^ 1;
 	u16 start = ra_acl_v1_partition_start(next), end = start;
 
 	list_for_each_entry(node, &acl->rules, list) {
-		ra_acl_v1_write_entries(ppe, end, node);
+		ra_acl_v1_write_entries(priv, end, node);
 		end += node->nentries;
 	}
-	ra_acl_v1_set_range(ppe, start, end);
+	ra_acl_v1_set_range(priv, start, end);
 	acl->active = next;
 	acl->end = end;
 }
@@ -300,7 +305,8 @@ static void ra_acl_v1_link(struct ra_acl_v1_state *acl,
 }
 
 static struct ra_acl_v1_node *
-ra_acl_v1_new_node(u64 cookie, u32 pref, const struct ra_acl_v1_rule *conditions,
+ra_acl_v1_new_node(u8 port, u64 cookie, u32 pref,
+		   const struct ra_acl_v1_rule *conditions,
 		   unsigned int n, enum ra_acl_v1_action action, u8 up)
 {
 	struct ra_acl_v1_node *node;
@@ -323,6 +329,7 @@ ra_acl_v1_new_node(u64 cookie, u32 pref, const struct ra_acl_v1_rule *conditions
 		kfree(node);
 		return ERR_PTR(err);
 	}
+	node->port = port;
 	node->cookie = cookie;
 	node->pref = pref;
 	node->nentries = n;
@@ -335,22 +342,22 @@ static void ra_acl_v1_free_node(struct ra_acl_v1_node *node)
 	kfree(node);
 }
 
-int ra_acl_v1_insert(struct ra_ppe *ppe, u64 cookie, u32 pref,
+int ra_acl_v1_insert(struct ralink_fe_priv *priv, u8 port, u64 cookie, u32 pref,
 		     const struct ra_acl_v1_rule *conditions, unsigned int n,
 		     enum ra_acl_v1_action action, u8 up)
 {
-	struct ra_acl_v1_state *acl = &ppe->acl_v1;
+	struct ra_acl_v1_state *acl = priv->acl_v1;
 	struct ra_acl_v1_node *node, *last;
 	u16 limit;
 	bool append;
 
-	if (!acl->initialized)
+	if (!acl || !acl->initialized)
 		return -EINVAL;
 
-	if (ra_acl_v1_find(acl, cookie))
+	if (ra_acl_v1_find(acl, port, cookie))
 		return -EEXIST;
 
-	node = ra_acl_v1_new_node(cookie, pref, conditions, n, action, up);
+	node = ra_acl_v1_new_node(port, cookie, pref, conditions, n, action, up);
 	if (IS_ERR(node))
 		return PTR_ERR(node);
 
@@ -371,61 +378,58 @@ int ra_acl_v1_insert(struct ra_ppe *ppe, u64 cookie, u32 pref,
 			ra_acl_v1_free_node(node);
 			return -ENOSPC;
 		}
-		ra_acl_v1_write_entries(ppe, acl->end, node);
+		ra_acl_v1_write_entries(priv, acl->end, node);
 		acl->end += node->nentries;
-		ra_acl_v1_set_range(ppe, ra_acl_v1_partition_start(acl->active),
+		ra_acl_v1_set_range(priv, ra_acl_v1_partition_start(acl->active),
 					acl->end);
 		list_add_tail(&node->list, &acl->rules);
 	} else {
 		ra_acl_v1_link(acl, node);
-		ra_acl_v1_rebuild(ppe);
+		ra_acl_v1_rebuild(priv);
 	}
 	return 0;
 }
 
-int ra_acl_v1_delete(struct ra_ppe *ppe, u64 cookie)
+int ra_acl_v1_delete(struct ralink_fe_priv *priv, u8 port, u64 cookie)
 {
-	struct ra_acl_v1_state *acl = &ppe->acl_v1;
+	struct ra_acl_v1_state *acl = priv->acl_v1;
 	struct ra_acl_v1_node *node;
 
-	if (!acl->initialized)
+	if (!acl || !acl->initialized)
 		return -EINVAL;
 
-	node = ra_acl_v1_find(acl, cookie);
+	node = ra_acl_v1_find(acl, port, cookie);
 	if (!node)
 		return -ENOENT;
 
 	list_del(&node->list);
-	ra_acl_v1_rebuild(ppe);
+	ra_acl_v1_rebuild(priv);
 	ra_acl_v1_free_node(node);
 
 	return 0;
 }
 
-int ra_acl_v1_replace(struct ra_ppe *ppe, u64 cookie, u32 pref,
+int ra_acl_v1_replace(struct ralink_fe_priv *priv, u8 port, u64 cookie, u32 pref,
 		      const struct ra_acl_v1_rule *conditions, unsigned int n,
 		      enum ra_acl_v1_action action, u8 up)
 {
-	struct ra_acl_v1_state *acl = &ppe->acl_v1;
+	struct ra_acl_v1_state *acl = priv->acl_v1;
 	struct ra_acl_v1_node *old, *node;
 
-	if (!acl->initialized) {
-		pr_info("no acl: replace\n");
+	if (!acl || !acl->initialized)
 		return -EINVAL;
-	}
 
-	old = ra_acl_v1_find(acl, cookie);
+	old = ra_acl_v1_find(acl, port, cookie);
 	if (!old)
 		return -ENOENT;
 
-	node = ra_acl_v1_new_node(cookie, pref, conditions, n, action, up);
+	node = ra_acl_v1_new_node(port, cookie, pref, conditions, n, action, up);
 	if (IS_ERR(node))
 		return PTR_ERR(node);
 
 	if (ra_acl_v1_used(acl) - old->nentries + node->nentries >
 	    RA_ACL_V1_CAPACITY) {
 		ra_acl_v1_free_node(node);
-
 		return -ENOSPC;
 	}
 
@@ -436,82 +440,108 @@ int ra_acl_v1_replace(struct ra_ppe *ppe, u64 cookie, u32 pref,
 		list_del(&old->list);
 		ra_acl_v1_link(acl, node);
 	}
-	ra_acl_v1_rebuild(ppe);
+	ra_acl_v1_rebuild(priv);
 	ra_acl_v1_free_node(old);
 
 	return 0;
 }
 
-int ra_acl_v1_init(struct ra_ppe *ppe)
+int ra_acl_v1_init(struct ralink_fe_priv *priv)
 {
-	struct ra_acl_v1_state *acl = &ppe->acl_v1;
-	u32 map = 0;
-	int up;
+	struct ra_acl_v1_state *acl;
+
+	if (!priv->soc->has_acl_v1)
+		return 0;
 
 	BUILD_BUG_ON(2 * RA_ACL_V1_CAPACITY != 384);
 	BUILD_BUG_ON(RA_ACL_POLICY_SLOTS != 512);
-	/* The meter/account reservations end exactly at the policy RAM limit. */
 	if (WARN_ON_ONCE(ra_acl_v1_layout.post_account.end !=
 			 RA_ACL_POLICY_SLOTS))
-		 return -EINVAL;
-	/* make sure ACL engine is not used */
-	ra_ppe_m32(ppe, RA_REG_PPE_FLOW_SET, 
-			RA_PPE_FUC_ACL | RA_PPE_FBC_ACL | RA_PPE_FMC_ACL,
-			0);
+		return -EINVAL;
+
+	acl = devm_kzalloc(priv->dev, sizeof(*acl), GFP_KERNEL);
+	if (!acl)
+		return -ENOMEM;
 
 	INIT_LIST_HEAD(&acl->rules);
-	acl->active = 0;
-	acl->end = ra_acl_v1_partition_start(0);
+	INIT_LIST_HEAD(&acl->block_cb_list);
+	mutex_init(&acl->lock);
 
-	/* Start with an empty ACL and a fully defined VLAN PCP -> UP map. */
-	ra_ppe_m32(ppe, RA_REG_PPE_FLOW_SET, 
-			RA_PPE_FUC_ACL | RA_PPE_FBC_ACL | RA_PPE_FMC_ACL,
-			0);
+	/* Empty policy, with the meter/account partitions reserved. */
+	ra_acl_v1_set_range(priv, 0, 0);
+	ra_acl_v1_disable_aux(priv);
 
-	ra_acl_v1_set_range(ppe, acl->end, acl->end);
-	ra_acl_v1_disable_aux(ppe);
+	/* Retain the earlier ACL priority configuration. */
+	ralink_fe_w32(priv, RA_REG_UP_MAP_VPRI, 0x76543210);
+	ralink_fe_m32(priv, RA_REG_UP_RES, RA_UP_AUP_MASK,
+		      FIELD_PREP(RA_UP_AUP_MASK, 7));
+	ralink_fe_m32(priv, RA_REG_PPE_GLO_CFG,
+		      RA_PPE_REG_VPRI, RA_PPE_REG_VPRI);
 
-	for (up = 0; up < 8; up++)
-		map |= (u32)up << (up * 4);
-	ra_ppe_w32(ppe, RA_REG_UP_MAP_VPRI, map);
-
-	/* ACL UP overrides FOE UP; remaining weights need SDK bitfields. */
-//	ra_ppe_m32(ppe, RA_REG_UP_RES, RA_UP_AUP_MASK | RA_UP_FUP_MASK,
-//		    (7U << 12) | (6U << 16));
-
-	ra_ppe_w32(ppe, RA_REG_UP_RES, (7U << 12));
-
-	ra_ppe_m32(ppe, RA_REG_PPE_GLO_CFG,
-		    RA_PPE_REG_VPRI | RA_PPE_ACL_PRI_EN,
-		    RA_PPE_REG_VPRI | RA_PPE_ACL_PRI_EN);
-
-	/* TODO: Program DSCP -> UP, port -> UP,
-	 * UP -> AC and PCP regeneration once their PPEv1 register layouts
-	 * are available. Do not guess these MMIO offsets or field widths.
-	 */
 	acl->initialized = true;
-
-	pr_info("acl init done\n");
+	priv->acl_v1 = acl;
 
 	return 0;
 }
 
-void ra_acl_v1_deinit(struct ra_ppe *ppe)
+/*
+ * ACL-only mode still needs the FE v1 packet parser. Do not allocate a
+ * FOE table or enable any of the NAT/FOE lookup functions. When the PPE
+ * frontend is present, its existing start/stop owns this shared path.
+ */
+static void ra_acl_v1_set_gdma_fwd(struct ralink_fe_priv *priv, bool enable)
 {
-	struct ra_acl_v1_state *acl = &ppe->acl_v1;
+	u32 val = enable ? RA_GDM_ALL_FRC_PPE : 0;
+
+	ralink_fe_m32(priv, RA_REG_GDMA1_FWD_CFG, RA_GDM_ALL_FRC_MASK, val);
+	if (priv->soc->num_gmacs > 1)
+		ralink_fe_m32(priv, RA_REG_GDMA2_FWD_CFG,
+			      RA_GDM_ALL_FRC_MASK, val);
+}
+
+void ra_acl_v1_start(struct ralink_fe_priv *priv)
+{
+	if (!priv->acl_v1 || priv->ppe)
+		return;
+
+	ra_acl_v1_set_gdma_fwd(priv, false);
+	ralink_fe_m32(priv, RA_REG_PPE_FLOW_SET,
+		      RA_PPE_FUC_FOE | RA_PPE_FMC_FOE | RA_PPE_FBC_FOE |
+		      RA_PPE_IPV4_NAT_EN | RA_PPE_IPV4_NAPT_EN |
+		      RA_PPE_IPV6_FOE_EN | RA_PPE_IPV6_PE_EN, 0);
+	ralink_fe_m32(priv, RA_REG_PPE_GLO_CFG,
+		      RA_PPE_GLO_EN | RA_PPE_RED_MODE_MASK,
+		      RA_PPE_GLO_EN | FIELD_PREP(RA_PPE_RED_MODE_MASK, 1));
+	ra_acl_v1_set_gdma_fwd(priv, true);
+}
+
+void ra_acl_v1_stop(struct ralink_fe_priv *priv)
+{
+	if (!priv->acl_v1 || priv->ppe)
+		return;
+
+	ra_acl_v1_set_gdma_fwd(priv, false);
+	ralink_fe_m32(priv, RA_REG_PPE_GLO_CFG, RA_PPE_GLO_EN, 0);
+}
+
+void ra_acl_v1_deinit(struct ralink_fe_priv *priv)
+{
+	struct ra_acl_v1_state *acl = priv->acl_v1;
 	struct ra_acl_v1_node *node, *tmp;
 
-	ra_ppe_m32(ppe, RA_REG_PPE_FLOW_SET, 
-			RA_PPE_FUC_ACL | RA_PPE_FBC_ACL | RA_PPE_FMC_ACL,
-			0);
-
-	ra_acl_v1_set_range(ppe, 0, 0);
-	ra_acl_v1_disable_aux(ppe);
-	if (!acl->initialized)
+	if (!acl)
 		return;
+
+	/* The FE has unregistered its netdevs and stopped the datapath. */
+	ra_acl_v1_set_range(priv, 0, 0);
+	ra_acl_v1_disable_aux(priv);
+	ralink_fe_m32(priv, RA_REG_PPE_GLO_CFG,
+		      RA_PPE_REG_VPRI | RA_PPE_ACL_PRI_EN, 0);
 	list_for_each_entry_safe(node, tmp, &acl->rules, list) {
 		list_del(&node->list);
 		ra_acl_v1_free_node(node);
 	}
+	WARN_ON_ONCE(!list_empty(&acl->block_cb_list));
 	acl->initialized = false;
+	priv->acl_v1 = NULL;
 }

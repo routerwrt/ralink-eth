@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* TC flower frontend for Ralink FE PPEv1 ACL. */
+/* TC flower frontend for Ralink FE v1 ACL. */
 #include <linux/errno.h>
 #include <linux/etherdevice.h>
 #include <linux/if_ether.h>
@@ -9,11 +9,12 @@
 #include <net/flow_offload.h>
 #include <net/pkt_cls.h>
 
-#include "ra_ppe.h"
+#include "ralink_fe.h"
 #include "ra_acl_v1.h"
 #include "ralink_fe_tc.h"
 
 struct ralink_fe_flower {
+	u8 ingress_port;
 	struct ra_acl_v1_rule cond[RA_ACL_V1_MAX_CONDITIONS];
 	unsigned int n;
 	enum ra_acl_v1_action action;
@@ -32,7 +33,7 @@ static struct ra_acl_v1_rule *ralink_fe_flower_add(struct ralink_fe_flower *f,
 	r->type = type;
 	r->dir = dir;
 	r->equal = true;
-	r->ingress_port = RA_ACL_PN_DONT_CARE;
+	r->ingress_port = f->ingress_port;
 
 	return r;
 }
@@ -83,13 +84,15 @@ static int ralink_fe_flower_parse(struct flow_rule *rule,
 	if (rule->match.dissector->used_keys & ~supported_keys)
 		return -EOPNOTSUPP;
 
+	/* An IP-protocol flower rule must not match a non-IP Ethernet frame. */
+	r = ralink_fe_flower_add(f, RA_ACL_V1_L2, RA_ACL_V1_L2_OTHER);
+	if (!r)
+		return -ENOSPC;
+	r->key.l2_other.match_ethertype = true;
+	r->key.l2_other.ethertype_or_ppp_proto = ETH_P_IP;
+
 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL)) {
 		flow_rule_match_control(rule, &control);
-
-		pr_info("control: flags=%x addr_type=%x thoff=%x\n",
-			control.mask->flags,
-			control.mask->addr_type,
-			control.mask->thoff);
 
 		if (control.mask->flags || control.mask->thoff)
 			return -EOPNOTSUPP;
@@ -173,18 +176,21 @@ static int ralink_fe_flower_parse(struct flow_rule *rule,
 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IP)) {
 		flow_rule_match_ip(rule, &ip);
 
-		if (ip.mask->ttl || (ip.mask->tos && ip.mask->tos != 0xff))
+		if (ip.mask->ttl ||
+		    (ip.mask->tos && ip.mask->tos != 0xff &&
+		     ip.mask->tos != 0xfc))
 			return -EOPNOTSUPP;
-		if (!ip.mask->tos)
-			goto skip_tos;
-		r = ralink_fe_flower_add(f, RA_ACL_V1_L3,
-					 RA_ACL_V1_L3_QOS);
-		if (!r)
-			return -ENOSPC;
-		r->key.l3_qos.tos_start = ip.key->tos;
-		r->key.l3_qos.tos_end = ip.key->tos;
-		r->key.l3_qos.ipv4 = true;
-skip_tos:
+
+		if (ip.mask->tos) {
+			r = ralink_fe_flower_add(f, RA_ACL_V1_L3,
+						 RA_ACL_V1_L3_QOS);
+			if (!r)
+				return -ENOSPC;
+			r->key.l3_qos.tos_start = ip.key->tos & ip.mask->tos;
+			r->key.l3_qos.tos_end = r->key.l3_qos.tos_start |
+						(u8)~ip.mask->tos;
+			r->key.l3_qos.ipv4 = true;
+		}
 	}
 
 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_VLAN)) {
@@ -251,55 +257,67 @@ skip_tos:
 		return -EOPNOTSUPP;
 	}
 
-	if (!f->n)
-		return -EOPNOTSUPP; /* No unconditional ACL encoding yet. */
-
 	return 0;
 }
 
-static int ralink_fe_flower(struct ra_ppe *ppe, struct flow_cls_offload *cls)
+/*
+ * SDK acl -P selects the physical ESW port on RT305x. On native GMAC
+ * frontends use the one-based FE source port. Do not use a wildcard
+ * for per-netdev flower rules.
+ */
+static int ralink_fe_acl_ingress_port(struct ralink_port *port)
 {
+	u8 pn = port->fe->esw ? port->id : port->sp;
+
+	if (pn >= RA_ACL_PN_DONT_CARE)
+		return -EOPNOTSUPP;
+
+	return pn;
+}
+
+static int ralink_fe_flower(struct ralink_port *port,
+			    struct flow_cls_offload *cls)
+{
+	struct ralink_fe_priv *priv = port->fe;
+	struct ra_acl_v1_state *acl = priv->acl_v1;
 	struct ralink_fe_flower f = {};
 	struct flow_rule *rule;
 	int err;
 
-	if (!ppe)
+	if (!acl)
 		return -EOPNOTSUPP;
 
-	if (cls->command == FLOW_CLS_DESTROY)
-		return ra_acl_v1_delete(ppe, cls->cookie);
-
-	if (cls->command != FLOW_CLS_REPLACE)
-		return -EOPNOTSUPP;
-
-	if (cls->common.protocol != htons(ETH_P_IP))
-		return -EOPNOTSUPP;
-
-	rule = flow_cls_offload_flow_rule(cls);
-	pr_info("flower: rule=%px keys=%llx actions=%u\n",
-	        rule,
-	        (unsigned long long)rule->match.dissector->used_keys,
-	        rule->action.num_entries);
-
-	err = ralink_fe_flower_parse(rule, &f);
-	if (err) {
-		pr_info("flower_parse: %d, n=%u, keys=%llx\n",
-			err, f.n,
-			(unsigned long long)rule->match.dissector->used_keys);
-
+	if (cls->command == FLOW_CLS_DESTROY) {
+		mutex_lock(&acl->lock);
+		err = ra_acl_v1_delete(priv, port->id, cls->cookie);
+		mutex_unlock(&acl->lock);
 		return err;
 	}
 
-	err = ra_acl_v1_replace(ppe, cls->cookie, cls->common.prio,
-				f.cond, f.n, f.action, f.up);
+	if (cls->command != FLOW_CLS_REPLACE ||
+	    cls->common.protocol != htons(ETH_P_IP) ||
+	    cls->common.chain_index ||
+	    !tc_can_offload(port->ndev))
+		return -EOPNOTSUPP;
 
-	pr_info("ACL replace: %d\n", err);
-	if (err == -ENOENT) {
-		err = ra_acl_v1_insert(ppe, cls->cookie, cls->common.prio,
-				       f.cond, f.n, f.action, f.up);
+	err = ralink_fe_acl_ingress_port(port);
+	if (err < 0)
+		return err;
+	f.ingress_port = err;
 
-		pr_info("ACL insert: %d\n", err);
-	}
+	rule = flow_cls_offload_flow_rule(cls);
+	err = ralink_fe_flower_parse(rule, &f);
+	if (err)
+		return err;
+
+	mutex_lock(&acl->lock);
+	err = ra_acl_v1_replace(priv, port->id, cls->cookie,
+				cls->common.prio, f.cond, f.n, f.action, f.up);
+	if (err == -ENOENT)
+		err = ra_acl_v1_insert(priv, port->id, cls->cookie,
+				       cls->common.prio, f.cond, f.n,
+				       f.action, f.up);
+	mutex_unlock(&acl->lock);
 
 	return err;
 }
@@ -310,45 +328,27 @@ static int ralink_fe_tc_block_cb(enum tc_setup_type type, void *type_data,
 	if (type != TC_SETUP_CLSFLOWER)
 		return -EOPNOTSUPP;
 
-	pr_info("FE block_cb: type=%u\n", type);
-
 	return ralink_fe_flower(cb_priv, type_data);
 }
 
-int ralink_fe_tc_setup_block(struct ra_ppe *ppe, struct net_device *dev,
-			    struct flow_block_offload *f)
+int ralink_fe_tc_setup_block(struct net_device *dev, struct flow_block_offload *f)
 {
-	struct flow_block_cb *block_cb;
-	flow_setup_cb_t *cb = ralink_fe_tc_block_cb;
+	struct ralink_port *port = netdev_priv(dev);
+	struct ra_acl_v1_state *acl = port->fe->acl_v1;
 
-	if (f->binder_type != FLOW_BLOCK_BINDER_TYPE_CLSACT_INGRESS)
+	if (!acl)
 		return -EOPNOTSUPP;
 
-	f->driver_block_list = &ppe->flow_block_cb_list;
-	switch (f->command) {
-	case FLOW_BLOCK_BIND:
-		block_cb = flow_block_cb_lookup(f->block, cb, dev);
-		if (block_cb) {
-			flow_block_cb_incref(block_cb);
-			return 0;
-		}
-		block_cb = flow_block_cb_alloc(cb, dev, ppe, NULL);
-		if (IS_ERR(block_cb))
-			return PTR_ERR(block_cb);
-		flow_block_cb_incref(block_cb);
-		flow_block_cb_add(block_cb, f);
-		list_add_tail(&block_cb->driver_list, &ppe->flow_block_cb_list);
-		return 0;
-	case FLOW_BLOCK_UNBIND:
-		block_cb = flow_block_cb_lookup(f->block, cb, dev);
-		if (!block_cb)
-			return -ENOENT;
-		if (!flow_block_cb_decref(block_cb)) {
-			flow_block_cb_remove(block_cb, f);
-			list_del(&block_cb->driver_list);
-		}
-		return 0;
-	default:
+	/*
+	 * Bind with this port as the callback context; a shared TC block
+	 * may present the same flower cookie on multiple ingress ports.
+	 */
+	if (f->command == FLOW_BLOCK_BIND &&
+	    ralink_fe_acl_ingress_port(port) < 0) {
+		NL_SET_ERR_MSG_MOD(f->extack, "Unsupported ACLv1 ingress port");
 		return -EOPNOTSUPP;
 	}
+
+	return flow_block_cb_setup_simple(f, &acl->block_cb_list,
+					  ralink_fe_tc_block_cb, port, port, true);
 }

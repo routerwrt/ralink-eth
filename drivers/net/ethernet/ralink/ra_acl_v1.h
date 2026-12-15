@@ -5,10 +5,11 @@
 #include <linux/bits.h>
 #include <linux/if_ether.h>
 #include <linux/list.h>
+#include <linux/mutex.h>
+#include <linux/kconfig.h>
 #include <linux/types.h>
 
-struct ra_ppe;
-struct ra_ppe_acl_ops;
+struct ralink_fe_priv;
 
 /* PPEv1 shares 512 eight-byte policy entries between ACL/meter/account. */
 #define RA_ACL_POLICY_SLOTS	512
@@ -142,12 +143,15 @@ struct ra_acl_v1_node {
 	struct list_head list;
 	u64 cookie;
 	u32 pref;
+	u8 port;
 	u8 nentries;
 	struct ra_acl_v1_entry *entries;
 };
 
 struct ra_acl_v1_state {
 	struct list_head rules;
+	struct list_head block_cb_list;
+	struct mutex lock;
 	u16 end;
 	u8 active;
 	bool initialized;
@@ -235,15 +239,28 @@ struct ra_acl_v1_entry {
 	} payload;
 } __packed __aligned(4);
 
-int ra_acl_v1_insert(struct ra_ppe *ppe, u64 cookie, u32 pref,
+int ra_acl_v1_insert(struct ralink_fe_priv *priv, u8 port, u64 cookie, u32 pref,
 			const struct ra_acl_v1_rule *conditions, unsigned int nconditions,
 			enum ra_acl_v1_action action, u8 up);
-int ra_acl_v1_delete(struct ra_ppe *ppe, u64 cookie);
-int ra_acl_v1_replace(struct ra_ppe *ppe, u64 cookie, u32 pref,
+int ra_acl_v1_delete(struct ralink_fe_priv *priv, u8 port, u64 cookie);
+int ra_acl_v1_replace(struct ralink_fe_priv *priv, u8 port, u64 cookie, u32 pref,
 			 const struct ra_acl_v1_rule *conditions, unsigned int nconditions,
 			 enum ra_acl_v1_action action, u8 up);
 
-int ra_acl_v1_init(struct ra_ppe *ppe);
-void ra_acl_v1_deinit(struct ra_ppe *ppe);
+#if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
+int ra_acl_v1_init(struct ralink_fe_priv *priv);
+void ra_acl_v1_deinit(struct ralink_fe_priv *priv);
+void ra_acl_v1_start(struct ralink_fe_priv *priv);
+void ra_acl_v1_stop(struct ralink_fe_priv *priv);
+#else
+static inline int ra_acl_v1_init(struct ralink_fe_priv *priv)
+{
+	return 0;
+}
+
+static inline void ra_acl_v1_deinit(struct ralink_fe_priv *priv) {}
+static inline void ra_acl_v1_start(struct ralink_fe_priv *priv) {}
+static inline void ra_acl_v1_stop(struct ralink_fe_priv *priv) {}
+#endif
 
 #endif

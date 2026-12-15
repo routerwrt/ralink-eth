@@ -48,7 +48,6 @@ struct ra_ppe {
 	 * Serializes direct manipulation of hardware-visible FOE entries.
 	 */
 	spinlock_t lock;
-	spinlock_t reg_lock;
 	/*
 	 * Linux-authorized offload flows.
 	 *
@@ -75,20 +74,7 @@ static inline void ra_ppe_w32(struct ra_ppe *ppe, u32 reg, u32 val)
 	writel(val, ppe->base + reg);
 }
 
-static inline void ra_ppe_m32(struct ra_ppe *ppe, u32 reg,
-			      u32 mask, u32 val)
-{
-	unsigned long flags;
-	u32 data;
-
-	spin_lock_irqsave(&ppe->reg_lock, flags);
-	data = ra_ppe_r32(ppe, reg);
-	data &= ~mask;
-	data |= val & mask;
-
-	ra_ppe_w32(ppe, reg, data);
-	spin_unlock_irqrestore(&ppe->reg_lock, flags);
-}
+void ra_ppe_m32(struct ra_ppe *ppe, u32 reg, u32 mask, u32 val);
 
 int ra_ppe_init(struct ralink_fe_priv *priv);
 int ra_ppe_start(struct ra_ppe *ppe);
