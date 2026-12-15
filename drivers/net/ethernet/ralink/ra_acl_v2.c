@@ -103,25 +103,28 @@ static int ra_acl_v2_parse(struct ra_acl_v2_rule *r,
 	struct flow_match_ipv4_addrs ip4;
 	struct flow_match_ip ip;
 	struct flow_match_ports ports;
+	struct flow_match_tcp tcp;
 	const u64 keys = BIT_ULL(FLOW_DISSECTOR_KEY_CONTROL) |
 		BIT_ULL(FLOW_DISSECTOR_KEY_BASIC) |
 		BIT_ULL(FLOW_DISSECTOR_KEY_ETH_ADDRS) |
 		BIT_ULL(FLOW_DISSECTOR_KEY_IPV4_ADDRS) |
 		BIT_ULL(FLOW_DISSECTOR_KEY_IP) |
-		BIT_ULL(FLOW_DISSECTOR_KEY_PORTS);
+		BIT_ULL(FLOW_DISSECTOR_KEY_PORTS) |
+		BIT_ULL(FLOW_DISSECTOR_KEY_TCP);
 	u8 proto = 0;
 	int err;
 
 	if (rule->match.dissector->used_keys & ~keys ||
 	    rule->action.num_entries != 1)
 		return -EOPNOTSUPP;
-	/* Initial protocol support: untagged IPv4 or protocol-all MAC rules. */
-	if (cls->common.protocol == htons(ETH_P_IP)) {
-		err = ra_acl_v2_word(r, RA_ACL_V2_MAC, 6, ETH_P_IP, 0xffff);
+	/* Match the outer EtherType; VLAN payload parsing is separate. */
+	if (cls->common.protocol != htons(ETH_P_ALL)) {
+		if (ntohs(cls->common.protocol) < ETH_P_802_3_MIN)
+			return -EOPNOTSUPP;
+		err = ra_acl_v2_word(r, RA_ACL_V2_MAC, 6,
+				     ntohs(cls->common.protocol), 0xffff);
 		if (err)
 			return err;
-	} else if (cls->common.protocol != htons(ETH_P_ALL)) {
-		return -EOPNOTSUPP;
 	}
 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL)) {
 		flow_rule_match_control(rule, &control);
@@ -136,8 +139,7 @@ static int ra_acl_v2_parse(struct ra_acl_v2_rule *r,
 		flow_rule_match_basic(rule, &basic);
 		if (basic.mask->n_proto &&
 		    (basic.mask->n_proto != htons(0xffff) ||
-		     basic.key->n_proto != cls->common.protocol ||
-		     cls->common.protocol != htons(ETH_P_IP)))
+		     basic.key->n_proto != cls->common.protocol))
 			return -EOPNOTSUPP;
 		if (basic.mask->ip_proto) {
 			if (cls->common.protocol != htons(ETH_P_IP) ||
@@ -177,8 +179,11 @@ static int ra_acl_v2_parse(struct ra_acl_v2_rule *r,
 		if (cls->common.protocol != htons(ETH_P_IP))
 			return -EOPNOTSUPP;
 		flow_rule_match_ip(rule, &ip);
-		if (ip.mask->ttl)
-			return -EOPNOTSUPP;
+		err = ra_acl_v2_word(r, RA_ACL_V2_IP, 4,
+				     (u16)ip.key->ttl << 8,
+				     (u16)ip.mask->ttl << 8);
+		if (err)
+			return err;
 		err = ra_acl_v2_word(r, RA_ACL_V2_IP, 0, ip.key->tos,
 				     ip.mask->tos);
 		if (err)
@@ -198,6 +203,20 @@ static int ra_acl_v2_parse(struct ra_acl_v2_rule *r,
 			return err;
 		err = ra_acl_v2_word(r, RA_ACL_V2_L4, 1,
 				     ntohs(ports.key->dst), ntohs(ports.mask->dst));
+		if (err)
+			return err;
+	}
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_TCP)) {
+		if (proto != IPPROTO_TCP)
+			return -EOPNOTSUPP;
+		flow_rule_match_tcp(rule, &tcp);
+		if (ntohs(tcp.mask->flags) & ~0x01ff)
+			return -EOPNOTSUPP;
+		err = ra_acl_v2_word(r, RA_ACL_V2_IP, 3, 0, 0x1fff);
+		if (err)
+			return err;
+		err = ra_acl_v2_word(r, RA_ACL_V2_L4, 6,
+				     ntohs(tcp.key->flags), ntohs(tcp.mask->flags));
 		if (err)
 			return err;
 	}
