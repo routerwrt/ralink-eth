@@ -150,7 +150,6 @@ struct ra_acl_v1_node {
 
 struct ra_acl_v1_state {
 	struct list_head rules;
-	struct list_head block_cb_list;
 	struct mutex lock;
 	u16 end;
 	u8 active;

@@ -465,7 +465,6 @@ int ra_acl_v1_init(struct ralink_fe_priv *priv)
 		return -ENOMEM;
 
 	INIT_LIST_HEAD(&acl->rules);
-	INIT_LIST_HEAD(&acl->block_cb_list);
 	mutex_init(&acl->lock);
 
 	/* Empty policy, with the meter/account partitions reserved. */
