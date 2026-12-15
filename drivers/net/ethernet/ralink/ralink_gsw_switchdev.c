@@ -48,7 +48,6 @@ struct ralink_gsw_switchdev {
 	struct notifier_block switchdev_nb;
 	struct notifier_block blocking_nb;
 	struct ralink_gsw_bridge_port ports[RALINK_GSW_NUM_PORTS];
-	struct mutex table_mutex; /* VTCR/VAWD and ATC access */
 	struct workqueue_struct *fdb_wq;
 	spinlock_t work_lock; /* Protect work submission against teardown */
 	bool stopping;
@@ -173,43 +172,13 @@ static void ralink_gsw_port_stp_state_set(struct ralink_gsw *gsw,
 	ralink_gsw_rmw(gsw, RALINK_GSW_SSC(port), GENMASK(15, 0), val);
 }
 
-static int
-ralink_gsw_table_cmd_locked(struct ralink_gsw_switchdev *swdev,
-			    enum RALINK_gsw_table_cmd cmd,
-			    unsigned int index)
-{
-	struct ralink_gsw *gsw = swdev->fe->gsw;
-	u32 val;
-	int ret;
-
-	lockdep_assert_held(&swdev->table_mutex);
-
-	if (index > FIELD_MAX(RALINK_VTCR_INDEX))
-		return -EINVAL;
-
-	val = RALINK_VTCR_BUSY |
-	      FIELD_PREP(RALINK_VTCR_FUNC, cmd) |
-	      FIELD_PREP(RALINK_VTCR_INDEX, index);
-
-	ralink_gsw_w32(gsw, RALINK_GSW_VTCR, val);
-
-	ret = readl_poll_timeout(gsw->base + RALINK_GSW_VTCR, val,
-				 !(val & RALINK_VTCR_BUSY),
-				 10, 100000);
-	if (ret)
-		dev_err(gsw->dev,
-			"table command %#x index %u timed out\n",
-			cmd, index);
-
-	return ret;
-}
 
 static int
 ralink_gsw_vlan_find_locked(struct ralink_gsw_switchdev *swdev, u16 vid, u8 fid)
 {
 	unsigned int slot;
 
-	lockdep_assert_held(&swdev->table_mutex);
+	lockdep_assert_held(&swdev->fe->gsw->table_mutex);
 
 	for_each_set_bit(slot, swdev->vlan_slots, RALINK_GSW_NUM_VLANS) {
 		if (!swdev->vlans[slot].internal &&
@@ -226,7 +195,7 @@ ralink_gsw_vlan_alloc_locked(struct ralink_gsw_switchdev *swdev, u16 vid, u8 fid
 {
 	unsigned int slot;
 
-	lockdep_assert_held(&swdev->table_mutex);
+	lockdep_assert_held(&swdev->fe->gsw->table_mutex);
 
 	slot = find_first_zero_bit(swdev->vlan_slots, RALINK_GSW_NUM_VLANS);
 	if (slot >= RALINK_GSW_NUM_VLANS)
@@ -244,7 +213,7 @@ ralink_gsw_vlan_alloc_locked(struct ralink_gsw_switchdev *swdev, u16 vid, u8 fid
 static void
 ralink_gsw_vlan_free_locked(struct ralink_gsw_switchdev *swdev, unsigned int slot)
 {
-	lockdep_assert_held(&swdev->table_mutex);
+	lockdep_assert_held(&swdev->fe->gsw->table_mutex);
 
 	if (WARN_ON(slot >= RALINK_GSW_NUM_VLANS))
 		return;
@@ -261,7 +230,7 @@ ralink_gsw_vlan_set_slot_vid_locked(struct ralink_gsw_switchdev *swdev,
 	u32 shift = (slot & 1) * 12;
 	u32 mask = RALINK_VTIM_VID << shift;
 
-	lockdep_assert_held(&swdev->table_mutex);
+	lockdep_assert_held(&swdev->fe->gsw->table_mutex);
 
 	ralink_gsw_rmw(gsw, RALINK_GSW_VTIM(slot),
 		       mask, (u32)vid << shift);
@@ -286,7 +255,7 @@ ralink_gsw_vlan_write_locked(struct ralink_gsw_switchdev *swdev, unsigned int sl
 	u32 vawd1, vawd2 = 0;
 	int port;
 
-	lockdep_assert_held(&swdev->table_mutex);
+	lockdep_assert_held(&swdev->fe->gsw->table_mutex);
 
 	if (slot >= RALINK_GSW_NUM_VLANS)
 		return -EINVAL;
@@ -312,7 +281,7 @@ ralink_gsw_vlan_write_locked(struct ralink_gsw_switchdev *swdev, unsigned int sl
 	ralink_gsw_w32(gsw, RALINK_GSW_VAWD1, vawd1);
 	ralink_gsw_w32(gsw, RALINK_GSW_VAWD2, vawd2);
 
-	return ralink_gsw_table_cmd_locked(swdev,
+	return ralink_gsw_table_cmd_locked(swdev->fe->gsw,
 					   RALINK_GSW_TBL_VLAN_WRITE,
 					   slot);
 }
@@ -408,7 +377,7 @@ static int ralink_gsw_vlan_deactivate_locked(struct ralink_gsw_switchdev *swdev,
 	if (!swdev->vlans[slot].active)
 		return 0;
 
-	err = ralink_gsw_table_cmd_locked(swdev, RALINK_GSW_TBL_VLAN_INVALID,
+	err = ralink_gsw_table_cmd_locked(swdev->fe->gsw, RALINK_GSW_TBL_VLAN_INVALID,
 					 slot);
 	if (err) {
 		swdev->table_failed = true;
@@ -474,7 +443,7 @@ static int ralink_gsw_fdb_cmd_locked(struct ralink_gsw_switchdev *swdev,
 	u32 val;
 	int err;
 
-	lockdep_assert_held(&swdev->table_mutex);
+	lockdep_assert_held(&swdev->fe->gsw->table_mutex);
 	err = readl_poll_timeout(gsw->base + RALINK_GSW_ATC, val,
 				 !(val & RALINK_ATC_BUSY), 10, 20000);
 	if (!err) {
@@ -613,10 +582,10 @@ static int ralink_gsw_fdb_fast_age(struct ralink_gsw_switchdev *swdev)
 {
 	int err;
 
-	mutex_lock(&swdev->table_mutex);
+	mutex_lock(&swdev->fe->gsw->table_mutex);
 	err = ralink_gsw_fdb_cmd_locked(swdev, RALINK_FDB_FLUSH,
 				       RALINK_FDB_MATCH_DYNAMIC, NULL);
-	mutex_unlock(&swdev->table_mutex);
+	mutex_unlock(&swdev->fe->gsw->table_mutex);
 	ralink_gsw_vlan_fail_closed(swdev);
 	return err;
 }
@@ -688,7 +657,7 @@ static void ralink_gsw_fdb_leave(struct ralink_gsw_switchdev *swdev, int port)
 	swdev->port_generation[port]++;
 	if (!remaining)
 		swdev->generation[p->fid]++;
-	mutex_lock(&swdev->table_mutex);
+	mutex_lock(&swdev->fe->gsw->table_mutex);
 	if (!swdev->table_failed)
 		err = ralink_gsw_fdb_purge_locked(swdev, p->fid,
 					       remaining ? BIT(port) : 0xff,
@@ -697,7 +666,7 @@ static void ralink_gsw_fdb_leave(struct ralink_gsw_switchdev *swdev, int port)
 		err = ralink_gsw_internal_vlan_locked(swdev, p->fid, remaining);
 	if (err)
 		swdev->table_failed = true;
-	mutex_unlock(&swdev->table_mutex);
+	mutex_unlock(&swdev->fe->gsw->table_mutex);
 	ralink_gsw_vlan_fail_closed(swdev);
 }
 
@@ -718,7 +687,7 @@ static int ralink_gsw_port_vlan_add(struct ralink_gsw_switchdev *swdev,
 	if (swdev->table_failed)
 		return -EIO;
 
-	mutex_lock(&swdev->table_mutex);
+	mutex_lock(&swdev->fe->gsw->table_mutex);
 	for_each_set_bit(i, swdev->vlan_slots, RALINK_GSW_NUM_VLANS) {
 		if (swdev->vlans[i].internal && swdev->vlans[i].vid == vlan->vid) {
 			NL_SET_ERR_MSG_MOD(extack, "VID reserved for an unaware hardware bridge");
@@ -764,7 +733,7 @@ static int ralink_gsw_port_vlan_add(struct ralink_gsw_switchdev *swdev,
 	if (p->vlan_filtering)
 		ralink_gsw_port_set_vlan_mode(swdev, port, true);
 out:
-	mutex_unlock(&swdev->table_mutex);
+	mutex_unlock(&swdev->fe->gsw->table_mutex);
 	ralink_gsw_vlan_fail_closed(swdev);
 	return err;
 }
@@ -781,7 +750,7 @@ static int ralink_gsw_port_vlan_del(struct ralink_gsw_switchdev *swdev,
 	if (swdev->table_failed)
 		return -EIO;
 
-	mutex_lock(&swdev->table_mutex);
+	mutex_lock(&swdev->fe->gsw->table_mutex);
 
 	slot = ralink_gsw_vlan_find_locked(swdev, vid, p->fid);
 	if (slot < 0)
@@ -824,7 +793,7 @@ static int ralink_gsw_port_vlan_del(struct ralink_gsw_switchdev *swdev,
 	}
 
 out:
-	mutex_unlock(&swdev->table_mutex);
+	mutex_unlock(&swdev->fe->gsw->table_mutex);
 	ralink_gsw_vlan_fail_closed(swdev);
 
 	return err;
@@ -862,7 +831,7 @@ static int ralink_gsw_bridge_vlan_filtering(struct ralink_gsw_switchdev *swdev,
 		return -EINVAL;
 	}
 
-	mutex_lock(&swdev->table_mutex);
+	mutex_lock(&swdev->fe->gsw->table_mutex);
 
 	if (!enable && bitmap_full(swdev->vlan_slots, RALINK_GSW_NUM_VLANS)) {
 		err = -ENOSPC;
@@ -914,7 +883,7 @@ static int ralink_gsw_bridge_vlan_filtering(struct ralink_gsw_switchdev *swdev,
 failed:
 	swdev->table_failed = true;
 out:
-	mutex_unlock(&swdev->table_mutex);
+	mutex_unlock(&swdev->fe->gsw->table_mutex);
 	ralink_gsw_vlan_fail_closed(swdev);
 
 	if (!err) {
@@ -1025,10 +994,10 @@ static int ralink_gsw_bridge_join(struct ralink_gsw_switchdev *swdev,
 	p->stp_state = BR_STATE_DISABLED;
 	WRITE_ONCE(p->bridge, bridge);
 	if (!p->vlan_filtering) {
-		mutex_lock(&swdev->table_mutex);
+		mutex_lock(&swdev->fe->gsw->table_mutex);
 		err = ralink_gsw_internal_vlan_locked(swdev, fid,
 					ralink_gsw_domain_members(swdev, fid));
-		mutex_unlock(&swdev->table_mutex);
+		mutex_unlock(&swdev->fe->gsw->table_mutex);
 		if (err) {
 			memset(p, 0, sizeof(*p));
 			ralink_gsw_vlan_fail_closed(swdev);
@@ -1173,7 +1142,7 @@ static void ralink_gsw_fdb_work(struct work_struct *work)
 	fdb.status = RALINK_FDB_STATIC;
 	ether_addr_copy(fdb.mac, w->mac);
 
-	mutex_lock(&swdev->table_mutex);
+	mutex_lock(&swdev->fe->gsw->table_mutex);
 	if (fdb.ivl) {
 		slot = ralink_gsw_vlan_find_locked(swdev, fdb.vid, fdb.fid);
 		if (slot < 0 || !swdev->vlans[slot].active ||
@@ -1189,7 +1158,7 @@ static void ralink_gsw_fdb_work(struct work_struct *work)
 	else
 		programmed = true;
 unlock:
-	mutex_unlock(&swdev->table_mutex);
+	mutex_unlock(&swdev->fe->gsw->table_mutex);
 	if (err) {
 		dev_err(gsw->dev, "FDB %s %pM vid %u failed: %d\n",
 			w->add ? "add" : "del", w->mac, w->vid, err);
@@ -1322,7 +1291,7 @@ int ralink_gsw_fdb_dump(struct sk_buff *skb, struct netlink_callback *cb,
 	swdev = fe->gsw->swdev;
 	if (!swdev->ports[port->id].bridge)
 		return ndo_dflt_fdb_dump(skb, cb, dev, filter_dev, idx);
-	mutex_lock(&swdev->table_mutex);
+	mutex_lock(&swdev->fe->gsw->table_mutex);
 	if (swdev->table_failed) {
 		err = -EIO;
 		goto out;
@@ -1368,7 +1337,7 @@ next:
 		err = ralink_gsw_fdb_cmd_locked(swdev, RALINK_FDB_NEXT, 0, &response);
 	}
 out:
-	mutex_unlock(&swdev->table_mutex);
+	mutex_unlock(&swdev->fe->gsw->table_mutex);
 	ralink_gsw_vlan_fail_closed(swdev);
 	return err;
 }
@@ -1572,17 +1541,16 @@ int ralink_gsw_switchdev_init(struct ralink_fe_priv *priv)
 		return -ENOMEM;
 
 	swdev->fe = priv;
-	mutex_init(&swdev->table_mutex);
 	spin_lock_init(&swdev->work_lock);
 	swdev->fdb_wq = alloc_ordered_workqueue("ralink-gsw-fdb", 0);
 	if (!swdev->fdb_wq)
 		return -ENOMEM;
 
-	mutex_lock(&swdev->table_mutex);
+	mutex_lock(&swdev->fe->gsw->table_mutex);
 	err = ralink_gsw_fdb_cmd_locked(swdev, RALINK_FDB_FLUSH, 0, NULL);
 	if (!err)
 		err = ralink_gsw_vlan_init_default_locked(swdev);
-	mutex_unlock(&swdev->table_mutex);
+	mutex_unlock(&swdev->fe->gsw->table_mutex);
 	if (err)
 		goto err_wq;
 

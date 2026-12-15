@@ -329,8 +329,8 @@ enum RALINK_gsw_table_cmd {
 
 	RALINK_GSW_TBL_ACL_READ		= 0x4,
 	RALINK_GSW_TBL_ACL_WRITE	= 0x5,
-	RALINK_GSW_TBL_ACL_INVALID	= 0x6,
-	RALINK_GSW_TBL_ACL_VALID	= 0x7,
+	RALINK_GSW_TBL_TRTCM_READ	= 0x6,
+	RALINK_GSW_TBL_TRTCM_WRITE	= 0x7,
 
 	RALINK_GSW_TBL_ACL_MASK_READ	= 0x8,
 	RALINK_GSW_TBL_ACL_MASK_WRITE	= 0x9,
@@ -338,8 +338,6 @@ enum RALINK_gsw_table_cmd {
 	RALINK_GSW_TBL_ACL_CTRL_WRITE	= 0xb,
 	RALINK_GSW_TBL_RATE_READ	= 0xc,
 	RALINK_GSW_TBL_RATE_WRITE	= 0xd,
-	RALINK_GSW_TBL_TRTCM_READ	= 0xe,
-	RALINK_GSW_TBL_TRTCM_WRITE	= 0xf,
 };
 
 #define RALINK_GSW_VTIM1		0x0100
@@ -380,6 +378,7 @@ struct ralink_gsw {
 	struct device_node		*np;
 
 	struct mutex			reg_mutex;
+	struct mutex			table_mutex; /* VTCR/VAWD and ATC */
 	struct mutex			mdio_lock;
 
 	struct ralink_gsw_port		ports[RALINK_GSW_NUM_PORTS];
@@ -403,6 +402,10 @@ static inline void ralink_gsw_w32(struct ralink_gsw *gsw, u32 reg, u32 val)
 void ralink_gsw_rmw(struct ralink_gsw *gsw, u32 reg, u32 mask, u32 set);
 
 #if IS_ENABLED(CONFIG_RALINK_FE_GSW)
+/* Caller holds table_mutex across staging, command and readback. */
+int ralink_gsw_table_cmd_locked(struct ralink_gsw *gsw,
+				 enum RALINK_gsw_table_cmd cmd,
+				 unsigned int index);
 int ralink_gsw_init(struct ralink_fe_priv *priv);
 int ralink_gsw_set_rate(struct ralink_port *port, bool ingress,
 			 u64 rate, u32 burst);

@@ -45,6 +45,36 @@ void ralink_gsw_rmw(struct ralink_gsw *gsw, u32 reg, u32 mask, u32 set)
 	mutex_unlock(&gsw->reg_mutex);
 }
 
+int
+ralink_gsw_table_cmd_locked(struct ralink_gsw *gsw,
+			    enum RALINK_gsw_table_cmd cmd,
+			    unsigned int index)
+{
+	u32 val;
+	int ret;
+
+	lockdep_assert_held(&gsw->table_mutex);
+
+	if (index > FIELD_MAX(RALINK_VTCR_INDEX))
+		return -EINVAL;
+
+	val = RALINK_VTCR_BUSY |
+	      FIELD_PREP(RALINK_VTCR_FUNC, cmd) |
+	      FIELD_PREP(RALINK_VTCR_INDEX, index);
+
+	ralink_gsw_w32(gsw, RALINK_GSW_VTCR, val);
+
+	ret = readl_poll_timeout(gsw->base + RALINK_GSW_VTCR, val,
+				 !(val & RALINK_VTCR_BUSY),
+				 10, 100000);
+	if (ret)
+		dev_err(gsw->dev,
+			"table command %#x index %u timed out\n",
+			cmd, index);
+
+	return ret;
+}
+
 static int ralink_gsw_mdio_wait(struct ralink_gsw *gsw)
 {
 	u32 val;
@@ -1001,6 +1031,7 @@ int ralink_gsw_init(struct ralink_fe_priv *priv)
 		return -ENODEV;
 
 	mutex_init(&gsw->reg_mutex);
+	mutex_init(&gsw->table_mutex);
 	mutex_init(&gsw->mdio_lock);
 
 	ret = of_address_to_resource(gsw->np, 0, &res);
