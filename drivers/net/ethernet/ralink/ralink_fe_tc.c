@@ -11,6 +11,7 @@
 
 #include "ralink_fe.h"
 #include "ra_ppe.h"
+#include "ralink_esw.h"
 #include "ralink_fe_tc.h"
 
 #if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
@@ -329,9 +330,86 @@ static int ralink_fe_flower(struct ralink_port *port,
 
 static LIST_HEAD(ralink_fe_block_cb_list);
 
+static bool ralink_fe_rate_supported(struct ralink_port *port, bool ingress)
+{
+	return port->fe->esw && port->id <= 4 &&
+	       (!ingress || port->fe->soc->esw_ingress_rate_limit);
+}
+
+static int ralink_fe_matchall(struct ralink_port *port,
+                              struct tc_cls_matchall_offload *cls)
+{
+	const struct flow_action_entry *act;
+	int err;
+
+	if (!ralink_fe_rate_supported(port, true))
+		return -EOPNOTSUPP;
+	if (cls->command == TC_CLSMATCHALL_DESTROY) {
+		if (!port->police_active || port->police_cookie != cls->cookie)
+			return -ENOENT;
+		err = ralink_esw_set_rate(port, true, 0, 0);
+		if (!err)
+			port->police_active = false;
+		return err;
+	}
+	if (cls->command != TC_CLSMATCHALL_REPLACE ||
+	    cls->common.chain_index || cls->common.protocol != htons(ETH_P_ALL) ||
+	    !tc_can_offload(port->ndev) || cls->rule->action.num_entries != 1)
+		return -EOPNOTSUPP;
+	if (port->police_active && port->police_cookie != cls->cookie)
+		return -EBUSY;
+	act = &cls->rule->action.entries[0];
+	if (act->id != FLOW_ACTION_POLICE || !act->police.rate_bytes_ps ||
+	    act->police.peakrate_bytes_ps || act->police.avrate ||
+	    act->police.overhead || act->police.rate_pkt_ps || act->police.burst_pkt ||
+	    act->police.exceed.act_id != FLOW_ACTION_DROP ||
+	    act->police.notexceed.act_id != FLOW_ACTION_PIPE)
+		return -EOPNOTSUPP;
+	err = ralink_esw_set_rate(port, true, act->police.rate_bytes_ps,
+	                         act->police.burst);
+	if (!err) {
+		port->police_cookie = cls->cookie;
+		port->police_active = true;
+	}
+	return err;
+}
+
+static int ralink_fe_tbf(struct ralink_port *port,
+                         struct tc_tbf_qopt_offload *tbf)
+{
+	int err;
+
+	if (!ralink_fe_rate_supported(port, false) || tbf->parent != TC_H_ROOT)
+		return -EOPNOTSUPP;
+	if (tbf->command == TC_TBF_DESTROY) {
+		if (!port->tbf_active || port->tbf_handle != tbf->handle)
+			return -ENOENT;
+		err = ralink_esw_set_rate(port, false, 0, 0);
+		if (!err)
+			port->tbf_active = false;
+		return err;
+	}
+	if (tbf->command != TC_TBF_REPLACE || !tc_can_offload(port->ndev) ||
+	    !tbf->replace_params.rate.rate_bytes_ps ||
+	    tbf->replace_params.rate.overhead || tbf->replace_params.rate.mpu ||
+	    tbf->replace_params.rate.linklayer == TC_LINKLAYER_ATM)
+		return -EOPNOTSUPP;
+	if (port->tbf_active && port->tbf_handle != tbf->handle)
+		return -EBUSY;
+	err = ralink_esw_set_rate(port, false,
+	                         tbf->replace_params.rate.rate_bytes_ps, 0);
+	if (!err) {
+		port->tbf_handle = tbf->handle;
+		port->tbf_active = true;
+	}
+	return err;
+}
+
 static int ralink_fe_tc_block_cb(enum tc_setup_type type, void *type_data,
                                  void *cb_priv)
 {
+	if (type == TC_SETUP_CLSMATCHALL)
+		return ralink_fe_matchall(cb_priv, type_data);
 #if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
 	if (type == TC_SETUP_CLSFLOWER)
 		return ralink_fe_flower(cb_priv, type_data);
@@ -346,10 +424,12 @@ static int ralink_fe_tc_setup_block(struct net_device *dev,
 
 #if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
 	if (f->command == FLOW_BLOCK_BIND &&
+	    !ralink_fe_rate_supported(port, true) &&
 	    (!port->fe->acl_v1 || ralink_fe_acl_ingress_port(port) < 0))
 		return -EOPNOTSUPP;
 #else
-	if (f->command == FLOW_BLOCK_BIND)
+	if (f->command == FLOW_BLOCK_BIND &&
+	    !ralink_fe_rate_supported(port, true))
 		return -EOPNOTSUPP;
 #endif
 	return flow_block_cb_setup_simple(f, &ralink_fe_block_cb_list,
@@ -362,6 +442,8 @@ int ralink_fe_setup_tc(struct net_device *dev,
 	struct ralink_fe_priv *priv = ralink_fe_netdev_priv(dev);
 
 	switch (type) {
+	case TC_SETUP_QDISC_TBF:
+		return ralink_fe_tbf(netdev_priv(dev), type_data);
 	case TC_SETUP_BLOCK:
 		return ralink_fe_tc_setup_block(dev, type_data);
 	case TC_SETUP_FT:

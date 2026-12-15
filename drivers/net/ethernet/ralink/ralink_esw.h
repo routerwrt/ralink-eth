@@ -175,6 +175,17 @@
 #define RALINK_ESW_POC2_UNTAG_EN_BIT(port)	BIT(port)
 
 #define RALINK_ESW_P0PC				0x00e8
+#define RALINK_ESW_P01_ING_CTRL         0x0120
+#define RALINK_ESW_P0_ING_THRES         0x012c
+#define RALINK_ESW_P01_EG_CTRL          0x0140
+#define RALINK_ESW_RL_TOKEN             GENMASK(9, 0)
+#define RALINK_ESW_RL_TICK              GENMASK(11, 10)
+#define RALINK_ESW_INGRESS_FLOW_CTRL    BIT(12)
+#define RALINK_ESW_INGRESS_MGMT_BYPASS  BIT(13)
+#define RALINK_ESW_INGRESS_CTRL         BIT(14)
+#define RALINK_ESW_EGRESS_CTRL          BIT(12)
+#define RALINK_ESW_INGRESS_FC_ON_THRES  GENMASK(15, 0)
+
 #define RALINK_ESW_P0TPC			0x0150
 #define RALINK_ESW_PCRI				0x014c
 
@@ -315,11 +326,18 @@ static inline int ralink_esw_switchdev_init(struct ralink_fe_priv *priv)
 
 #if IS_ENABLED(CONFIG_RALINK_FE_ESW)
 int ralink_esw_init(struct ralink_fe_priv *priv);
+int ralink_esw_set_rate(struct ralink_port *port, bool ingress,
+                        u64 rate, u32 burst);
 struct ralink_port *ralink_esw_rx_port(struct ralink_fe_priv *priv,
 				      struct sk_buff *skb);
 int ralink_esw_tx_prepare(struct ralink_port *port, struct sk_buff **pskb,
 			  u32 *info4);
 #else
+static inline int ralink_esw_set_rate(struct ralink_port *port, bool ingress,
+                                      u64 rate, u32 burst)
+{
+	return -EOPNOTSUPP;
+}
 static inline int ralink_esw_init(struct ralink_fe_priv *priv)
 {
 	return -EOPNOTSUPP;

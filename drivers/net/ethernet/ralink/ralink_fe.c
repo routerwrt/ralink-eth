@@ -2908,6 +2908,7 @@ static const struct ralink_fe_soc_data rt5350_data = {
 	.name = "rt5350",
 	.init = ralink_esw_init,
 	.esw_per_vlan_untag = true,
+	.esw_ingress_rate_limit = true,
 	.reg_map = &pdma_v2_regs,
 	.pdma_bt_size = PDMA_BT_SIZE_8WORDS,
 
@@ -2973,6 +2974,7 @@ static const struct ralink_fe_soc_data mt76x8_data = {
 	.name = "mt76x8",
 	.init = ralink_esw_init,
 	.esw_per_vlan_untag = true,
+	.esw_ingress_rate_limit = true,
 	.reg_map = &pdma_v2_regs,
 	.pdma_bt_size = PDMA_BT_SIZE_16WORDS,
 

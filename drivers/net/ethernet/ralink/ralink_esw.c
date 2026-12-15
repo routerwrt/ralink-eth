@@ -4,6 +4,7 @@
  * Copyright (c) 2026 Richard van Schagen <richard@routerwrt.org>
  */
 #include <linux/clk.h>
+#include <linux/math64.h>
 #include <linux/etherdevice.h>
 #include <linux/if_vlan.h>
 #include <linux/iopoll.h>
@@ -822,6 +823,58 @@ static const struct ralink_tx_queue ralink_esw_passthrough_txq[] = {
 	},
 };
 
+/* Rates are bytes/sec; choose the finest representable tick. */
+int ralink_esw_set_rate(struct ralink_port *port, bool ingress,
+                        u64 rate, u32 burst)
+{
+	static const u16 ticks[] = { 512, 128, 32, 8 };
+	struct ralink_esw *esw = port->fe->esw;
+	u32 shift = (port->id & 1) * 16;
+	u32 mask, val = 0, reg, token = 0;
+	int i;
+
+	if (!esw || port->id > 4 ||
+	    !(esw->user_port_mask & BIT(port->id)))
+		return -EOPNOTSUPP;
+	if (ingress && !port->fe->soc->esw_ingress_rate_limit)
+		return -EOPNOTSUPP;
+	if (rate > 12500000 || (ingress && rate && (!burst || burst > U16_MAX)))
+		return -ERANGE;
+
+	if (rate) {
+		for (i = 0; i < ARRAY_SIZE(ticks); i++) {
+			token = div_u64(rate * ticks[i], 1000000);
+			if (token && token <= FIELD_MAX(RALINK_ESW_RL_TOKEN))
+				break;
+		}
+		if (i == ARRAY_SIZE(ticks))
+			return -ERANGE;
+		val = FIELD_PREP(RALINK_ESW_RL_TOKEN, token) |
+		      FIELD_PREP(RALINK_ESW_RL_TICK, i);
+	}
+
+	mask = RALINK_ESW_RL_TOKEN | RALINK_ESW_RL_TICK;
+	if (ingress) {
+		reg = RALINK_ESW_P01_ING_CTRL;
+		mask |= RALINK_ESW_INGRESS_CTRL | RALINK_ESW_INGRESS_FLOW_CTRL |
+		        RALINK_ESW_INGRESS_MGMT_BYPASS;
+		if (rate) {
+			val |= RALINK_ESW_INGRESS_CTRL;
+			/* Preserve the legacy threshold programming. */
+			ralink_esw_rmw(esw, RALINK_ESW_P0_ING_THRES + port->id * 4,
+			               RALINK_ESW_INGRESS_FC_ON_THRES, burst);
+		}
+	} else {
+		reg = RALINK_ESW_P01_EG_CTRL;
+		mask |= RALINK_ESW_EGRESS_CTRL;
+		if (rate)
+			val |= RALINK_ESW_EGRESS_CTRL;
+	}
+	ralink_esw_rmw(esw, reg + (port->id / 2) * 4,
+	               mask << shift, val << shift);
+	return 0;
+}
+
 static int ralink_esw_add_port(struct ralink_fe_priv *priv,
 			       struct device_node *np, u32 id)
 {
@@ -874,6 +927,11 @@ static int ralink_esw_add_port(struct ralink_fe_priv *priv,
 		strscpy(ndev->name, label, IFNAMSIZ);
 	else if (!esw->passthrough)
 		snprintf(ndev->name, IFNAMSIZ, "lan%u", id);
+
+	if (id <= 4) {
+		ndev->hw_features |= NETIF_F_HW_TC;
+		ndev->features |= NETIF_F_HW_TC;
+	}
 
 	return register_netdev(ndev);
 }
