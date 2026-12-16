@@ -21,6 +21,9 @@
 
 #include "ralink_fe.h"
 #include "ralink_esw.h"
+#if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
+#include "ra_acl_v1.h"
+#endif
 
 struct ralink_esw_bridge_port {
 	struct net_device *bridge;
@@ -978,6 +981,28 @@ static int ralink_esw_netdevice_event(struct notifier_block *nb,
 	if (port->id >= RALINK_ESW_CPU_PORT ||
 	    !(swdev->fe->esw->user_port_mask & BIT(port->id)))
 		return NOTIFY_DONE;
+
+#if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
+	if (event == NETDEV_PRECHANGEUPPER && info->linking &&
+	    swdev->fe->acl_v1) {
+		struct ra_acl_v1_state *acl = swdev->fe->acl_v1;
+		struct ra_acl_v1_node *rule;
+
+		mutex_lock(&acl->lock);
+		list_for_each_entry(rule, &acl->rules, list) {
+			if (rule->port == port->id) {
+				err = -EBUSY;
+				break;
+			}
+		}
+		mutex_unlock(&acl->lock);
+		if (err) {
+			NL_SET_ERR_MSG_MOD(netdev_notifier_info_to_extack(ptr),
+					   "Remove standalone ACL rules before joining bridge");
+			return notifier_from_errno(err);
+		}
+	}
+#endif
 
 	if (event == NETDEV_CHANGEUPPER && info->linking)
 		err = ralink_esw_bridge_join(swdev, port, info->upper_dev,

@@ -2528,29 +2528,6 @@ static void ralink_fe_unregister_ports(struct ralink_fe_priv *priv)
 	rtnl_unlock();
 }
 
-/* Diagnostic only: observe indirect TC block requests without claiming them. */
-#if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
-static int ralink_fe_indr_probe_cb(struct net_device *dev, struct Qdisc *sch,
-                                 void *cb_priv, enum tc_setup_type type,
-                                 void *type_data, void *data,
-                                 void (*cleanup)(struct flow_block_cb *block_cb))
-{
-	struct ralink_fe_priv *priv = cb_priv;
-	struct flow_block_offload *f = type_data;
-
-	if (dev && netif_is_bridge_master(dev) && type == TC_SETUP_BLOCK)
-		dev_info(priv->dev, "indirect TC: %s command=%u binder=%u shared=%u\n",
-			 dev->name, f->command, f->binder_type, f->block_shared);
-
-	return -EOPNOTSUPP;
-}
-
-static void ralink_fe_indr_probe_release(void *cb_priv)
-{
-	/* No blocks are allocated by this diagnostic callback. */
-}
-#endif
-
 static int ralink_fe_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -2683,13 +2660,9 @@ static int ralink_fe_probe(struct platform_device *pdev)
 	if (err)
 		goto err_irq;
 
-#if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
-	if (priv->acl_v1) {
-		err = flow_indr_dev_register(ralink_fe_indr_probe_cb, priv);
-		if (err)
-			goto err_irq;
-	}
-#endif
+	err = ralink_fe_tc_init(priv);
+	if (err)
+		goto err_irq;
 
 	dev_info(dev, "Ralink FE: %u TX rings / %u RX rings\n",
 		 priv->txqs, priv->rxqs);
@@ -2726,11 +2699,7 @@ static void ralink_fe_remove(struct platform_device *pdev)
 {
 	struct ralink_fe_priv *priv = platform_get_drvdata(pdev);
 
-#if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
-	if (priv->acl_v1)
-		flow_indr_dev_unregister(ralink_fe_indr_probe_cb, priv,
-					ralink_fe_indr_probe_release);
-#endif
+	ralink_fe_tc_deinit(priv);
 	ralink_fe_unregister_ports(priv);
 	ra_acl_v1_deinit(priv);
 	if (IS_ENABLED(CONFIG_RALINK_FE_PPE)) {

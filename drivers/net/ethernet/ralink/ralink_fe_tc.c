@@ -21,6 +21,8 @@
 
 struct ralink_fe_flower {
 	u8 ingress_port;
+	u16 vid;
+	bool match_vid;
 	struct ra_acl_v1_rule cond[RA_ACL_V1_MAX_CONDITIONS];
 	unsigned int n;
 	enum ra_acl_v1_action action;
@@ -73,7 +75,6 @@ static int ralink_fe_flower_parse(struct flow_rule *rule,
 	struct flow_match_ports ports;
 	struct flow_match_ip ip;
 	struct flow_match_control control;
-	struct flow_match_vlan vlan;
 	struct ra_acl_v1_rule *r;
 	const struct flow_action_entry *act;
 	const u64 supported_keys =
@@ -82,7 +83,6 @@ static int ralink_fe_flower_parse(struct flow_rule *rule,
 		BIT_ULL(FLOW_DISSECTOR_KEY_ETH_ADDRS) |
 		BIT_ULL(FLOW_DISSECTOR_KEY_IPV4_ADDRS) |
 		BIT_ULL(FLOW_DISSECTOR_KEY_IP) |
-		BIT_ULL(FLOW_DISSECTOR_KEY_VLAN) |
 		BIT_ULL(FLOW_DISSECTOR_KEY_PORTS);
 	u8 prefix, proto = 0;
 
@@ -96,6 +96,8 @@ static int ralink_fe_flower_parse(struct flow_rule *rule,
 		return -ENOSPC;
 	r->key.l2_other.match_ethertype = true;
 	r->key.l2_other.ethertype_or_ppp_proto = ETH_P_IP;
+	r->key.l2_other.match_vid = f->match_vid;
+	r->key.l2_other.vid = f->vid;
 
 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL)) {
 		flow_rule_match_control(rule, &control);
@@ -199,21 +201,6 @@ static int ralink_fe_flower_parse(struct flow_rule *rule,
 		}
 	}
 
-	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_VLAN)) {
-		flow_rule_match_vlan(rule, &vlan);
-		if (vlan.mask->vlan_priority || vlan.mask->vlan_tpid ||
-		    (vlan.mask->vlan_id && vlan.mask->vlan_id != 0xfff))
-			return -EOPNOTSUPP;
-		if (vlan.mask->vlan_id) {
-			r = ralink_fe_flower_add(f, RA_ACL_V1_L2,
-						 RA_ACL_V1_L2_OTHER);
-			if (!r)
-				return -ENOSPC;
-			r->key.l2_other.match_vid = true;
-			r->key.l2_other.vid = vlan.key->vlan_id;
-		}
-	}
-
 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PORTS)) {
 		flow_rule_match_ports(rule, &ports);
 
@@ -266,19 +253,27 @@ static int ralink_fe_flower_parse(struct flow_rule *rule,
 	return 0;
 }
 
-/*
- * SDK acl -P selects the physical ESW port on RT305x. On native GMAC
- * frontends use the one-based FE source port. Do not use a wildcard
- * for per-netdev flower rules.
- */
-static int ralink_fe_acl_ingress_port(struct ralink_port *port)
+/* PN selects the FE ingress; ESW steering uses the outer VID. */
+static int ralink_fe_acl_domain(struct ralink_port *port,
+                               struct ralink_fe_flower *f)
 {
-	u8 pn = port->fe->esw ? port->id : port->sp;
+	struct ralink_esw *esw = port->fe->esw;
 
-	if (pn >= RA_ACL_PN_DONT_CARE)
+	f->ingress_port = esw ? 1 : port->sp;
+	if (!f->ingress_port || f->ingress_port >= RA_ACL_PN_DONT_CARE)
 		return -EOPNOTSUPP;
 
-	return pn;
+	if (!esw || esw->passthrough)
+		return 0;
+
+	if (port->id >= RALINK_ESW_CPU_PORT ||
+	    !(esw->user_port_mask & BIT(port->id)) ||
+	    netif_is_bridge_port(port->ndev))
+		return -EOPNOTSUPP;
+
+	f->match_vid = true;
+	f->vid = RALINK_ESW_PORT_VID(port->id);
+	return 0;
 }
 
 static int ralink_fe_flower(struct ralink_port *port,
@@ -306,10 +301,9 @@ static int ralink_fe_flower(struct ralink_port *port,
 	    !tc_can_offload(port->ndev))
 		return -EOPNOTSUPP;
 
-	err = ralink_fe_acl_ingress_port(port);
-	if (err < 0)
+	err = ralink_fe_acl_domain(port, &f);
+	if (err)
 		return err;
-	f.ingress_port = err;
 
 	rule = flow_cls_offload_flow_rule(cls);
 	err = ralink_fe_flower_parse(rule, &f);
@@ -468,4 +462,45 @@ int ralink_fe_setup_tc(struct net_device *dev,
 	default:
 		return -EOPNOTSUPP;
 	}
+}
+
+/* Diagnostic only: observe indirect TC block requests without claiming them. */
+#if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1) && IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
+static int ralink_fe_indr_probe_cb(struct net_device *dev, struct Qdisc *sch,
+                                 void *cb_priv, enum tc_setup_type type,
+                                 void *type_data, void *data,
+                                 void (*cleanup)(struct flow_block_cb *block_cb))
+{
+	struct ralink_fe_priv *priv = cb_priv;
+	struct flow_block_offload *f = type_data;
+
+	if (dev && netif_is_bridge_master(dev) && type == TC_SETUP_BLOCK)
+		dev_info(priv->dev, "indirect TC: %s command=%u binder=%u shared=%u\n",
+			 dev->name, f->command, f->binder_type, f->block_shared);
+
+	return -EOPNOTSUPP;
+}
+
+static void ralink_fe_indr_probe_release(void *cb_priv)
+{
+	/* No blocks are allocated by this diagnostic callback. */
+}
+#endif
+
+int ralink_fe_tc_init(struct ralink_fe_priv *priv)
+{
+#if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1) && IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
+	if (priv->acl_v1 && priv->esw && !priv->esw->passthrough)
+		return flow_indr_dev_register(ralink_fe_indr_probe_cb, priv);
+#endif
+	return 0;
+}
+
+void ralink_fe_tc_deinit(struct ralink_fe_priv *priv)
+{
+#if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1) && IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
+	if (priv->acl_v1 && priv->esw && !priv->esw->passthrough)
+		flow_indr_dev_unregister(ralink_fe_indr_probe_cb, priv,
+					 ralink_fe_indr_probe_release);
+#endif
 }

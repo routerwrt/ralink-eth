@@ -544,7 +544,7 @@ void ra_acl_v1_deinit(struct ralink_fe_priv *priv)
 		list_del(&node->list);
 		ra_acl_v1_free_node(node);
 	}
-	WARN_ON_ONCE(!list_empty(&acl->block_cb_list));
+
 	acl->initialized = false;
 	priv->acl_v1 = NULL;
 }
