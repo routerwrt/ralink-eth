@@ -446,22 +446,62 @@ static int ralink_fe_tc_block_cb(enum tc_setup_type type, void *type_data,
 }
 
 static int ralink_fe_tc_setup_block(struct net_device *dev,
-                                    struct flow_block_offload *f)
+                                   struct flow_block_offload *f)
 {
-	struct ralink_port *port = netdev_priv(dev);
+    struct ralink_port *port = netdev_priv(dev);
+    struct flow_block_cb *block_cb;
+    flow_setup_cb_t *cb = ralink_fe_tc_block_cb;
 
-	if (f->command == FLOW_BLOCK_BIND &&
-	    !ralink_fe_rate_supported(port, true) &&
-	    !ra_acl_v2_supported(port->fe->gsw, port->id)) {
+    if (f->binder_type != FLOW_BLOCK_BINDER_TYPE_CLSACT_INGRESS)
+        return -EOPNOTSUPP;
+
+    if (f->command == FLOW_BLOCK_BIND &&
+        !ralink_fe_rate_supported(port, true) &&
+        !ra_acl_v2_supported(port->fe->gsw, port->id)) {
 #if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
-		struct ralink_fe_flower fdom = {};
+        struct ralink_fe_flower fdom = {};
 
-		if (!port->fe->acl_v1 || ralink_fe_acl_domain(port, &fdom))
+        if (!port->fe->acl_v1 ||
+            ralink_fe_acl_domain(port, &fdom))
 #endif
-			return -EOPNOTSUPP;
-	}
-	return flow_block_cb_setup_simple(f, &ralink_fe_block_cb_list,
-					  ralink_fe_tc_block_cb, port, port, true);
+            return -EOPNOTSUPP;
+    }
+
+    f->driver_block_list = &ralink_fe_block_cb_list;
+
+    switch (f->command) {
+    case FLOW_BLOCK_BIND:
+        block_cb = flow_block_cb_lookup(f->block, cb, dev);
+        if (block_cb) {
+            flow_block_cb_incref(block_cb);
+            return 0;
+        }
+
+        block_cb = flow_block_cb_alloc(cb, dev, port, NULL);
+        if (IS_ERR(block_cb))
+            return PTR_ERR(block_cb);
+
+        flow_block_cb_incref(block_cb);
+        flow_block_cb_add(block_cb, f);
+        list_add_tail(&block_cb->driver_list,
+                      &ralink_fe_block_cb_list);
+        return 0;
+
+    case FLOW_BLOCK_UNBIND:
+        block_cb = flow_block_cb_lookup(f->block, cb, dev);
+        if (!block_cb)
+            return -ENOENT;
+
+        if (!flow_block_cb_decref(block_cb)) {
+            flow_block_cb_remove(block_cb, f);
+            list_del(&block_cb->driver_list);
+        }
+
+        return 0;
+
+    default:
+        return -EOPNOTSUPP;
+    }
 }
 
 int ralink_fe_setup_tc(struct net_device *dev,
