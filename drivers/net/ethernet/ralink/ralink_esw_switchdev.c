@@ -7,6 +7,7 @@
  * has per-port egress untagging; newer ESWs have per-VLAN untagging.
  */
 #include <linux/device.h>
+#include <linux/bitfield.h>
 #include <linux/etherdevice.h>
 #include <linux/if_bridge.h>
 #include <linux/iopoll.h>
@@ -568,6 +569,63 @@ static void ralink_esw_fdb_notify_all(struct ralink_esw_switchdev *swdev)
 	}
 }
 
+/* Only the VLAN-unaware hardware domain is supported initially. */
+int ralink_esw_acl_bridge_vid(struct ralink_fe_priv *priv,
+                              struct net_device *bridge, u16 *vid)
+{
+	struct ralink_esw_switchdev *swdev = priv->esw->swdev;
+	int i;
+
+	if (!swdev || swdev->table_failed)
+		return -EOPNOTSUPP;
+	for (i = 0; i < RALINK_ESW_NUM_VLANS; i++) {
+		struct ralink_esw_domain *d = &swdev->domains[i];
+
+		if (d->bridge == bridge && !d->filtering && d->members) {
+			*vid = d->vid;
+			return 0;
+		}
+	}
+	return -EOPNOTSUPP;
+}
+
+static void ralink_esw_acl_refresh(struct ralink_esw_switchdev *swdev)
+{
+#if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
+	struct ralink_fe_priv *priv = swdev->fe;
+	struct ra_acl_v1_state *acl = priv->acl_v1;
+	struct ra_acl_v1_node *node;
+	bool changed = false;
+
+	if (!acl)
+		return;
+	mutex_lock(&acl->lock);
+	list_for_each_entry(node, &acl->rules, list) {
+		u16 vid, flags, next;
+		bool suspended;
+
+		if (!netif_is_bridge_master(node->owner))
+			continue;
+		suspended = ralink_esw_acl_bridge_vid(priv, node->owner, &vid) != 0;
+		if (node->suspended != suspended) {
+			node->suspended = suspended;
+			changed = true;
+		}
+		if (suspended)
+			continue;
+		flags = le16_to_cpu(node->entries[0].payload.l2_other.flags_vid);
+		next = (flags & ~RA_ACL_L2_VID) | FIELD_PREP(RA_ACL_L2_VID, vid);
+		if (flags != next) {
+			node->entries[0].payload.l2_other.flags_vid = cpu_to_le16(next);
+			changed = true;
+		}
+	}
+	if (changed)
+		ra_acl_v1_rebuild(priv);
+	mutex_unlock(&acl->lock);
+#endif
+}
+
 /* RTNL serializes bridge state; table_lock also excludes FDB dumps. */
 static void ralink_esw_bridge_update(struct ralink_esw_switchdev *swdev,
 				     bool force)
@@ -645,6 +703,7 @@ static void ralink_esw_bridge_update(struct ralink_esw_switchdev *swdev,
 			WRITE_ONCE(esw->bridge_vid[j], d->vid);
 		}
 	}
+	ralink_esw_acl_refresh(swdev);
 	ralink_esw_port_tags(esw, trunks);
 	for (i = 0; i < RALINK_ESW_NUM_VLANS; i++) {
 		struct ralink_esw_domain *d = &next[i];
@@ -659,6 +718,7 @@ static void ralink_esw_bridge_update(struct ralink_esw_switchdev *swdev,
 	goto out;
 fail:
 	ralink_esw_bridge_fail(swdev, err);
+	ralink_esw_acl_refresh(swdev);
 out:
 	ralink_esw_fdb_notify_all(swdev);
 	mutex_unlock(&swdev->table_lock);
@@ -990,7 +1050,7 @@ static int ralink_esw_netdevice_event(struct notifier_block *nb,
 
 		mutex_lock(&acl->lock);
 		list_for_each_entry(rule, &acl->rules, list) {
-			if (rule->port == port->id) {
+			if (rule->owner == port->ndev) {
 				err = -EBUSY;
 				break;
 			}

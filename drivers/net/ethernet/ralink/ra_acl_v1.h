@@ -143,7 +143,8 @@ struct ra_acl_v1_node {
 	struct list_head list;
 	u64 cookie;
 	u32 pref;
-	u8 port;
+	struct net_device *owner;
+	bool suspended;
 	u8 nentries;
 	struct ra_acl_v1_entry *entries;
 };
@@ -238,11 +239,12 @@ struct ra_acl_v1_entry {
 	} payload;
 } __packed __aligned(4);
 
-int ra_acl_v1_insert(struct ralink_fe_priv *priv, u8 port, u64 cookie, u32 pref,
+void ra_acl_v1_rebuild(struct ralink_fe_priv *priv);
+int ra_acl_v1_insert(struct ralink_fe_priv *priv, struct net_device *owner, u64 cookie, u32 pref,
 			const struct ra_acl_v1_rule *conditions, unsigned int nconditions,
 			enum ra_acl_v1_action action, u8 up);
-int ra_acl_v1_delete(struct ralink_fe_priv *priv, u8 port, u64 cookie);
-int ra_acl_v1_replace(struct ralink_fe_priv *priv, u8 port, u64 cookie, u32 pref,
+int ra_acl_v1_delete(struct ralink_fe_priv *priv, struct net_device *owner, u64 cookie);
+int ra_acl_v1_replace(struct ralink_fe_priv *priv, struct net_device *owner, u64 cookie, u32 pref,
 			 const struct ra_acl_v1_rule *conditions, unsigned int nconditions,
 			 enum ra_acl_v1_action action, u8 up);
 

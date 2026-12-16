@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Ralink FE TC frontend. */
 #include <linux/errno.h>
+#include <linux/bitfield.h>
+#include <linux/slab.h>
+#include <linux/rtnetlink.h>
 #include <linux/etherdevice.h>
 #include <linux/if_ether.h>
 #include <linux/kernel.h>
@@ -276,10 +279,11 @@ static int ralink_fe_acl_domain(struct ralink_port *port,
 	return 0;
 }
 
-static int ralink_fe_flower(struct ralink_port *port,
-			    struct flow_cls_offload *cls)
+static int ralink_fe_flower_owner(struct ralink_fe_priv *priv,
+				  struct net_device *owner,
+				  struct ralink_port *port,
+				  struct flow_cls_offload *cls)
 {
-	struct ralink_fe_priv *priv = port->fe;
 	struct ra_acl_v1_state *acl = priv->acl_v1;
 	struct ralink_fe_flower f = {};
 	struct flow_rule *rule;
@@ -290,7 +294,7 @@ static int ralink_fe_flower(struct ralink_port *port,
 
 	if (cls->command == FLOW_CLS_DESTROY) {
 		mutex_lock(&acl->lock);
-		err = ra_acl_v1_delete(priv, port->id, cls->cookie);
+		err = ra_acl_v1_delete(priv, owner, cls->cookie);
 		mutex_unlock(&acl->lock);
 		return err;
 	}
@@ -298,10 +302,21 @@ static int ralink_fe_flower(struct ralink_port *port,
 	if (cls->command != FLOW_CLS_REPLACE ||
 	    cls->common.protocol != htons(ETH_P_IP) ||
 	    cls->common.chain_index ||
-	    !tc_can_offload(port->ndev))
+	    (port && !tc_can_offload(owner)))
 		return -EOPNOTSUPP;
 
-	err = ralink_fe_acl_domain(port, &f);
+	if (port)
+		err = ralink_fe_acl_domain(port, &f);
+#if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
+	else {
+		err = ralink_esw_acl_bridge_vid(priv, owner, &f.vid);
+		f.ingress_port = 1;
+		f.match_vid = true;
+	}
+#else
+	else
+		err = -EOPNOTSUPP;
+#endif
 	if (err)
 		return err;
 
@@ -311,10 +326,10 @@ static int ralink_fe_flower(struct ralink_port *port,
 		return err;
 
 	mutex_lock(&acl->lock);
-	err = ra_acl_v1_replace(priv, port->id, cls->cookie,
+	err = ra_acl_v1_replace(priv, owner, cls->cookie,
 				cls->common.prio, f.cond, f.n, f.action, f.up);
 	if (err == -ENOENT)
-		err = ra_acl_v1_insert(priv, port->id, cls->cookie,
+		err = ra_acl_v1_insert(priv, owner, cls->cookie,
 				       cls->common.prio, f.cond, f.n,
 				       f.action, f.up);
 	mutex_unlock(&acl->lock);
@@ -424,7 +439,7 @@ static int ralink_fe_tc_block_cb(enum tc_setup_type type, void *type_data,
 		if (ra_acl_v2_supported(port->fe->gsw, port->id))
 			return ra_acl_v2_flower(port, type_data);
 #if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
-		return ralink_fe_flower(port, type_data);
+		return ralink_fe_flower_owner(port->fe, port->ndev, port, type_data);
 #endif
 	}
 	return -EOPNOTSUPP;
@@ -439,7 +454,9 @@ static int ralink_fe_tc_setup_block(struct net_device *dev,
 	    !ralink_fe_rate_supported(port, true) &&
 	    !ra_acl_v2_supported(port->fe->gsw, port->id)) {
 #if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
-		if (!port->fe->acl_v1 || ralink_fe_acl_ingress_port(port) < 0)
+		struct ralink_fe_flower fdom = {};
+
+		if (!port->fe->acl_v1 || ralink_fe_acl_domain(port, &fdom))
 #endif
 			return -EOPNOTSUPP;
 	}
@@ -464,26 +481,84 @@ int ralink_fe_setup_tc(struct net_device *dev,
 	}
 }
 
-/* Diagnostic only: observe indirect TC block requests without claiming them. */
 #if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1) && IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
-static int ralink_fe_indr_probe_cb(struct net_device *dev, struct Qdisc *sch,
-                                 void *cb_priv, enum tc_setup_type type,
-                                 void *type_data, void *data,
-                                 void (*cleanup)(struct flow_block_cb *block_cb))
+struct ralink_fe_indr {
+	struct ralink_fe_priv *priv;
+	struct net_device *dev;
+};
+
+static LIST_HEAD(ralink_fe_indr_block_list);
+
+static int ralink_fe_indr_flower(enum tc_setup_type type, void *type_data,
+                                void *cb_priv)
+{
+	struct ralink_fe_indr *ctx = cb_priv;
+
+	if (type != TC_SETUP_CLSFLOWER)
+		return -EOPNOTSUPP;
+	return ralink_fe_flower_owner(ctx->priv, ctx->dev, NULL, type_data);
+}
+
+static void ralink_fe_indr_release(void *cb_priv)
+{
+	struct ralink_fe_indr *ctx = cb_priv;
+
+	dev_put(ctx->dev);
+	kfree(ctx);
+}
+
+static int ralink_fe_indr_cb(struct net_device *dev, struct Qdisc *sch,
+                            void *cb_priv, enum tc_setup_type type,
+                            void *type_data, void *data,
+                            void (*cleanup)(struct flow_block_cb *block_cb))
 {
 	struct ralink_fe_priv *priv = cb_priv;
 	struct flow_block_offload *f = type_data;
+	struct flow_block_cb *block_cb;
+	struct ralink_fe_indr *ctx;
+	u16 vid;
 
-	if (dev && netif_is_bridge_master(dev) && type == TC_SETUP_BLOCK)
-		dev_info(priv->dev, "indirect TC: %s command=%u binder=%u shared=%u\n",
-			 dev->name, f->command, f->binder_type, f->block_shared);
+	if (!dev || !netif_is_bridge_master(dev) || type != TC_SETUP_BLOCK ||
+	    !f || f->binder_type != FLOW_BLOCK_BINDER_TYPE_CLSACT_INGRESS)
+		return -EOPNOTSUPP;
 
-	return -EOPNOTSUPP;
-}
-
-static void ralink_fe_indr_probe_release(void *cb_priv)
-{
-	/* No blocks are allocated by this diagnostic callback. */
+	f->driver_block_list = &ralink_fe_indr_block_list;
+	switch (f->command) {
+	case FLOW_BLOCK_BIND:
+		if (f->block_shared || ralink_esw_acl_bridge_vid(priv, dev, &vid))
+			return -EOPNOTSUPP;
+		if (flow_block_cb_is_busy(ralink_fe_indr_flower, dev,
+					  &ralink_fe_indr_block_list))
+			return -EBUSY;
+		ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
+		if (!ctx)
+			return -ENOMEM;
+		ctx->priv = priv;
+		ctx->dev = dev;
+		dev_hold(dev);
+		block_cb = flow_indr_block_cb_alloc(ralink_fe_indr_flower, dev,
+				ctx, ralink_fe_indr_release, f, dev, sch, data,
+				priv, cleanup);
+		if (IS_ERR(block_cb)) {
+			ralink_fe_indr_release(ctx);
+			return PTR_ERR(block_cb);
+		}
+		flow_block_cb_add(block_cb, f);
+		list_add_tail(&block_cb->driver_list, &ralink_fe_indr_block_list);
+		return 0;
+	case FLOW_BLOCK_UNBIND:
+		block_cb = flow_block_cb_lookup(f->block, ralink_fe_indr_flower, dev);
+		if (!block_cb)
+			return -ENOENT;
+		ctx = flow_block_cb_priv(block_cb);
+		if (ctx->priv != priv)
+			return -ENOENT;
+		flow_indr_block_cb_remove(block_cb, f);
+		list_del(&block_cb->driver_list);
+		return 0;
+	default:
+		return -EOPNOTSUPP;
+	}
 }
 #endif
 
@@ -491,7 +566,7 @@ int ralink_fe_tc_init(struct ralink_fe_priv *priv)
 {
 #if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1) && IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
 	if (priv->acl_v1 && priv->esw && !priv->esw->passthrough)
-		return flow_indr_dev_register(ralink_fe_indr_probe_cb, priv);
+		return flow_indr_dev_register(ralink_fe_indr_cb, priv);
 #endif
 	return 0;
 }
@@ -500,7 +575,7 @@ void ralink_fe_tc_deinit(struct ralink_fe_priv *priv)
 {
 #if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1) && IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
 	if (priv->acl_v1 && priv->esw && !priv->esw->passthrough)
-		flow_indr_dev_unregister(ralink_fe_indr_probe_cb, priv,
-					 ralink_fe_indr_probe_release);
+		flow_indr_dev_unregister(ralink_fe_indr_cb, priv,
+					 ralink_fe_indr_release);
 #endif
 }

@@ -310,6 +310,8 @@ void ralink_esw_port_pvid_set(struct ralink_esw *esw, int port, u16 vid);
 
 #if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
 int ralink_esw_switchdev_init(struct ralink_fe_priv *priv);
+int ralink_esw_acl_bridge_vid(struct ralink_fe_priv *priv,
+			      struct net_device *bridge, u16 *vid);
 void ralink_esw_switchdev_quiesce(struct ralink_fe_priv *priv);
 int ralink_esw_fdb_dump(struct sk_buff *skb, struct netlink_callback *cb,
 			struct net_device *dev, struct net_device *filter_dev,

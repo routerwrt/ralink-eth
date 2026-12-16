@@ -244,12 +244,12 @@ static void ra_acl_v1_write_entry(struct ralink_fe_priv *priv, u16 slot,
 
 /* Caller serializes configuration operations; no packet-path locking. */
 static struct ra_acl_v1_node *ra_acl_v1_find(struct ra_acl_v1_state *acl,
-					      u8 port, u64 cookie)
+					      struct net_device *owner, u64 cookie)
 {
 	struct ra_acl_v1_node *node;
 
 	list_for_each_entry(node, &acl->rules, list)
-		if (node->port == port && node->cookie == cookie)
+		if (node->owner == owner && node->cookie == cookie)
 			return node;
 	return NULL;
 }
@@ -264,7 +264,7 @@ static void ra_acl_v1_write_entries(struct ralink_fe_priv *priv, u16 slot,
 }
 
 /* The list is authoritative and already sorted by TC preference. */
-static void ra_acl_v1_rebuild(struct ralink_fe_priv *priv)
+void ra_acl_v1_rebuild(struct ralink_fe_priv *priv)
 {
 	struct ra_acl_v1_state *acl = priv->acl_v1;
 	struct ra_acl_v1_node *node;
@@ -272,6 +272,8 @@ static void ra_acl_v1_rebuild(struct ralink_fe_priv *priv)
 	u16 start = ra_acl_v1_partition_start(next), end = start;
 
 	list_for_each_entry(node, &acl->rules, list) {
+		if (node->suspended)
+			continue;
 		ra_acl_v1_write_entries(priv, end, node);
 		end += node->nentries;
 	}
@@ -306,7 +308,7 @@ static void ra_acl_v1_link(struct ra_acl_v1_state *acl,
 }
 
 static struct ra_acl_v1_node *
-ra_acl_v1_new_node(u8 port, u64 cookie, u32 pref,
+ra_acl_v1_new_node(struct net_device *owner, u64 cookie, u32 pref,
 		   const struct ra_acl_v1_rule *conditions,
 		   unsigned int n, enum ra_acl_v1_action action, u8 up)
 {
@@ -330,7 +332,8 @@ ra_acl_v1_new_node(u8 port, u64 cookie, u32 pref,
 		kfree(node);
 		return ERR_PTR(err);
 	}
-	node->port = port;
+	node->owner = owner;
+	dev_hold(owner);
 	node->cookie = cookie;
 	node->pref = pref;
 	node->nentries = n;
@@ -339,11 +342,12 @@ ra_acl_v1_new_node(u8 port, u64 cookie, u32 pref,
 
 static void ra_acl_v1_free_node(struct ra_acl_v1_node *node)
 {
+	dev_put(node->owner);
 	kfree(node->entries);
 	kfree(node);
 }
 
-int ra_acl_v1_insert(struct ralink_fe_priv *priv, u8 port, u64 cookie, u32 pref,
+int ra_acl_v1_insert(struct ralink_fe_priv *priv, struct net_device *owner, u64 cookie, u32 pref,
 		     const struct ra_acl_v1_rule *conditions, unsigned int n,
 		     enum ra_acl_v1_action action, u8 up)
 {
@@ -355,10 +359,10 @@ int ra_acl_v1_insert(struct ralink_fe_priv *priv, u8 port, u64 cookie, u32 pref,
 	if (!acl || !acl->initialized)
 		return -EINVAL;
 
-	if (ra_acl_v1_find(acl, port, cookie))
+	if (ra_acl_v1_find(acl, owner, cookie))
 		return -EEXIST;
 
-	node = ra_acl_v1_new_node(port, cookie, pref, conditions, n, action, up);
+	node = ra_acl_v1_new_node(owner, cookie, pref, conditions, n, action, up);
 	if (IS_ERR(node))
 		return PTR_ERR(node);
 
@@ -391,7 +395,7 @@ int ra_acl_v1_insert(struct ralink_fe_priv *priv, u8 port, u64 cookie, u32 pref,
 	return 0;
 }
 
-int ra_acl_v1_delete(struct ralink_fe_priv *priv, u8 port, u64 cookie)
+int ra_acl_v1_delete(struct ralink_fe_priv *priv, struct net_device *owner, u64 cookie)
 {
 	struct ra_acl_v1_state *acl = priv->acl_v1;
 	struct ra_acl_v1_node *node;
@@ -399,7 +403,7 @@ int ra_acl_v1_delete(struct ralink_fe_priv *priv, u8 port, u64 cookie)
 	if (!acl || !acl->initialized)
 		return -EINVAL;
 
-	node = ra_acl_v1_find(acl, port, cookie);
+	node = ra_acl_v1_find(acl, owner, cookie);
 	if (!node)
 		return -ENOENT;
 
@@ -410,7 +414,7 @@ int ra_acl_v1_delete(struct ralink_fe_priv *priv, u8 port, u64 cookie)
 	return 0;
 }
 
-int ra_acl_v1_replace(struct ralink_fe_priv *priv, u8 port, u64 cookie, u32 pref,
+int ra_acl_v1_replace(struct ralink_fe_priv *priv, struct net_device *owner, u64 cookie, u32 pref,
 		      const struct ra_acl_v1_rule *conditions, unsigned int n,
 		      enum ra_acl_v1_action action, u8 up)
 {
@@ -420,11 +424,11 @@ int ra_acl_v1_replace(struct ralink_fe_priv *priv, u8 port, u64 cookie, u32 pref
 	if (!acl || !acl->initialized)
 		return -EINVAL;
 
-	old = ra_acl_v1_find(acl, port, cookie);
+	old = ra_acl_v1_find(acl, owner, cookie);
 	if (!old)
 		return -ENOENT;
 
-	node = ra_acl_v1_new_node(port, cookie, pref, conditions, n, action, up);
+	node = ra_acl_v1_new_node(owner, cookie, pref, conditions, n, action, up);
 	if (IS_ERR(node))
 		return PTR_ERR(node);
 
