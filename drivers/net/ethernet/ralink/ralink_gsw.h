@@ -104,14 +104,6 @@ struct net_device;
 	(RALINK_TPF_IPV4_PPE_MYUC | \
 	 RALINK_TPF_IPV4_PPE_LUC | \
 	 RALINK_TPF_IPV4_PPE_UN)
-/*
-#define RALINK_TPF_IPV4_PPE_MASK \
-	(RALINK_TPF_IPV4_PPE_MYUC | \
-	 RALINK_TPF_IPV4_PPE_MC | \
-	 RALINK_TPF_IPV4_PPE_IPM | \
-	 RALINK_TPF_IPV4_PPE_LUC | \
-	 RALINK_TPF_IPV4_PPE_UN)
-*/
 
 #define RALINK_TPF_IPV6_PPE_MASK \
 	(RALINK_TPF_IPV6_PPE_MYUC | \
@@ -362,10 +354,10 @@ struct ralink_gsw_port {
 	phy_interface_t			interface;
 };
 
-struct ra_acl_v2_state;
+struct ralink_acl_v2_state;
 
 struct ralink_gsw {
-	struct ra_acl_v2_state		*acl_v2;
+	struct ralink_acl_v2_state		*acl_v2;
 	struct ralink_gsw_switchdev	*swdev;
 	struct device			*dev;
 	void __iomem			*base;

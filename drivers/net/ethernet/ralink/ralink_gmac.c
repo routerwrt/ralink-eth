@@ -239,9 +239,9 @@ static int ralink_gmac_add_port(struct ralink_fe_priv *priv,
 	 * Hardware PN/SP encodings are one-based.
 	 */
 	port->sp = id + 1;
-	port->tx_profiles[RA_TX_STANDALONE] = ralink_gmac_tx_profiles[id];
-	port->tx_profiles[RA_TX_BRIDGED] = ralink_gmac_tx_profiles[id];
-	port->tx_profile = RA_TX_STANDALONE;
+	port->tx_profiles[RALINK_TX_STANDALONE] = ralink_gmac_tx_profiles[id];
+	port->tx_profiles[RALINK_TX_BRIDGED] = ralink_gmac_tx_profiles[id];
+	port->tx_profile = RALINK_TX_STANDALONE;
 
 	config = &port->phylink_config;
 

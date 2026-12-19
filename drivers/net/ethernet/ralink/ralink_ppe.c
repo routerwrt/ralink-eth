@@ -6,15 +6,15 @@
 #include <linux/string.h>
 
 #include "ralink_fe.h"
-#include "ra_ppe.h"
-#include "ra_ppe_offload.h"
+#include "ralink_ppe.h"
+#include "ralink_ppe_offload.h"
 
-void ra_ppe_m32(struct ra_ppe *ppe, u32 reg, u32 mask, u32 val)
+void ralink_ppe_m32(struct ralink_ppe *ppe, u32 reg, u32 mask, u32 val)
 {
 	ralink_fe_m32(ppe->fe, reg, mask, val);
 }
 
-int ra_ppe_start(struct ra_ppe *ppe)
+int ralink_ppe_start(struct ralink_ppe *ppe)
 {
 	if (!ppe || !ppe->ops)
 		return -EINVAL;
@@ -25,7 +25,7 @@ int ra_ppe_start(struct ra_ppe *ppe)
 	return ppe->ops->start(ppe);
 }
 
-void ra_ppe_stop(struct ra_ppe *ppe)
+void ralink_ppe_stop(struct ralink_ppe *ppe)
 {
 	if (!ppe || !ppe->ops || !ppe->ops->stop)
 		return;
@@ -33,26 +33,27 @@ void ra_ppe_stop(struct ra_ppe *ppe)
 	ppe->ops->stop(ppe);
 }
 
-int ra_ppe_setup_tc(struct ra_ppe *ppe, void *type_data)
+int ralink_ppe_setup_tc(struct ralink_ppe *ppe, void *type_data)
 {
 	if (!ppe || !ppe->ops || !ppe->ops->offload)
 		return -EOPNOTSUPP;
 
-	return ra_ppe_setup_tc_block(ppe, type_data);
+	return ralink_ppe_setup_tc_block(ppe, type_data);
 }
 
-bool ra_ppe_offload_check(struct ra_ppe *ppe, u16 index, bool keepalive)
+bool ralink_ppe_offload_check(struct ralink_ppe *ppe, u16 foe,
+			  u8 reason, struct sk_buff *skb)
 {
 	if (!ppe || !ppe->ops || !ppe->ops->offload ||
 	    !ppe->ops->offload->check)
 		return false;
 
-	return ppe->ops->offload->check(ppe, index, keepalive);
+	return ppe->ops->offload->check(ppe, foe, reason, skb);
 }
 
-int ra_ppe_init(struct ralink_fe_priv *priv)
+int ralink_ppe_init(struct ralink_fe_priv *priv)
 {
-	struct ra_ppe *ppe = priv->ppe;
+	struct ralink_ppe *ppe = priv->ppe;
 	size_t size;
 	int err;
 
@@ -71,7 +72,7 @@ int ra_ppe_init(struct ralink_fe_priv *priv)
 	 * Software flow state must exist before packets can ever be routed
 	 * through PPE.
 	 */
-	err = ra_ppe_offload_init(ppe);
+	err = ralink_ppe_offload_init(ppe);
 	if (err)
 		return err;
 
@@ -109,12 +110,12 @@ err_foe:
 	ppe->foe_phys = 0;
 
 err_offload:
-	ra_ppe_offload_deinit(ppe);
+	ralink_ppe_offload_deinit(ppe);
 
 	return err;
 }
 
-void ra_ppe_deinit(struct ra_ppe *ppe)
+void ralink_ppe_deinit(struct ralink_ppe *ppe)
 {
 	size_t size;
 
@@ -123,14 +124,14 @@ void ra_ppe_deinit(struct ra_ppe *ppe)
 
 	/*
 	 * The FE caller must ensure RX/NAPI has been quiesced before final
-	 * destruction. An RX descriptor queued before ra_ppe_stop() may
+	 * destruction. An RX descriptor queued before ralink_ppe_stop() may
 	 * still carry a PPE reason and FOE index.
 	 *
 	 * start/stop are optional runtime datapath operations. PPE
 	 * generations which remain active for the device lifetime leave
 	 * these callbacks unset.
 	 */
-	ra_ppe_stop(ppe);
+	ralink_ppe_stop(ppe);
 
 	/*
 	 * Tear down generation-specific hardware state before destroying
@@ -139,7 +140,7 @@ void ra_ppe_deinit(struct ra_ppe *ppe)
 	if (ppe->ops && ppe->ops->deinit)
 		ppe->ops->deinit(ppe);
 
-	ra_ppe_offload_deinit(ppe);
+	ralink_ppe_offload_deinit(ppe);
 
 	if (!ppe->foe_table)
 		return;

@@ -4,75 +4,110 @@ config NET_VENDOR_RALINK
 	default y
 	depends on RALINK || COMPILE_TEST
 	help
-	  If you have a Ralink SoC with ethernet, say Y.
+	  If you have a Ralink or MediaTek SoC with a supported
+	  Ethernet controller, say Y.
+
+	  This option enables the selection of Ralink Ethernet drivers.
+	  It does not directly enable any driver.
 
 if NET_VENDOR_RALINK
 
 config NET_RALINK
-	tristate "Ralink SoC Frame Engine"
+	tristate "Ralink Ethernet driver"
 	select PAGE_POOL
 	select PHYLINK
 	select DIMLIB
 	help
-	  This driver supports the frame engine in the Ralink RT2880,
-	  RT305x / RT3883 / RT5350 and Mediatek MT7620 and MT76x8 SoC family.
+	  This driver supports the Ethernet Frame Engine and integrated
+	  switches found in the Ralink RT2880, RT305x, RT3883 and RT5350,
+	  and MediaTek MT7620 and MT76x8 SoC families.
+
+	  To compile this driver as a module, choose M here.
+	  The module will be called ralink-eth.
 
 config RALINK_FE_ESW
-	bool "Ralink embedded ESW support"
+	bool "Ralink embedded switch (ESW) support"
 	depends on NET_RALINK
 	depends on SOC_RT305X || SOC_MT7620
 	default y if SOC_RT305X
-	help
-	  Expose RT305x integrated ESW ports as independent netdevs. No DSA
-	  tagging framework is required.
+		help
+	  Support the integrated Ethernet switch found in the Ralink
+	  RT305x and RT5350, and MediaTek MT76x8 SoC families.
+
+	  Switch ports are exposed as independent network interfaces
+	  and can be configured using standard Linux networking tools.
+	  Hardware bridge offload can be enabled separately.
 
 config RALINK_ESW_SWITCHDEV
 	bool "Ralink ESW hardware bridge offload"
 	depends on RALINK_FE_ESW && BRIDGE
 	select NET_SWITCHDEV
 	help
-	  Enable bridge forwarding, access VLAN and FDB offload on the RT305x
-	  ESW. Tagged and mixed VLAN ports use software bridging.
+	  Enable hardware bridge forwarding, FDB management and VLAN
+	  filtering on the ESW through the Linux switchdev framework.
+
+	  Without this option, switch ports remain available as
+	  independent network interfaces.
 
 config RALINK_FE_GSW
-	bool "Ralink MT7620 GSW support"
+	bool "Ralink gigabit switch (GSW) support"
+	depends on NET_RALINK
 	depends on SOC_MT7620
 	default y
+	help
+	  Support the integrated switch found in the MediaTek MT7620
+	  SoC family.
+
+	  Switch ports are exposed as independent network interfaces
+	  and can be configured using standard Linux networking tools.
+	  Hardware bridge offload can be enabled separately.
 
 config RALINK_GSW_SWITCHDEV
 	bool "Ralink GSW hardware bridge offload"
-	depends on RALINK_FE_GSW
-	depends on BRIDGE
+	depends on RALINK_FE_GSW && BRIDGE
 	select NET_SWITCHDEV
 	help
-	  Enable hardware bridge forwarding, FDB management
-	  and VLAN filtering on the integrated GSW switch
-	  through the Linux switchdev framework.
+	  Enable hardware bridge forwarding, FDB management and VLAN
+	  filtering on the GSW through the Linux switchdev framework.
 
-	  Without this option, GSW ports remain available
-	  as independent network interfaces.
+	  Without this option, switch ports remain available as
+	  independent network interfaces.
 
 config RALINK_FE_ACL_V1
 	bool "Ralink FE v1 ACL hardware offload"
 	depends on NET_RALINK
 	depends on SOC_RT288X || SOC_RT305X || SOC_RT3883
 	help
-	  Enable the FE v1 policy table and ingress TC flower offload.
-	  This is independent of hardware flow offload (PPE FOE/NAT).
+	  Enable hardware ingress packet classification using the
+	  Frame Engine v1 policy table through TC flower.
+
+	  Supported classification rules are processed in hardware
+	  without involving the CPU in per-packet processing.
+	  This is independent of PPE hardware flow offload.
 
 config RALINK_FE_ACL_V2
-	bool "Ralink MT7620 GSW ACL hardware offload (experimental)"
+	bool "Ralink GSW ACL hardware offload (experimental)"
 	depends on NET_RALINK && RALINK_FE_GSW
 	help
-	  Enable ingress TC flower offload on physical GSW ports,
-	  including external MAC ports. Independent of PPE and switchdev.
+	  Enable hardware ingress packet classification on GSW ports
+	  through TC flower, including external MAC ports.
+
+	  Supported classification rules are processed directly by
+	  the integrated switch hardware.
+	  This is independent of PPE and switchdev offload.
 
 config RALINK_FE_PPE
-	bool "Ralink PPE hardware offload"
+	bool "Ralink PPE hardware flow offload"
 	depends on NET_RALINK
+	depends on SOC_RT288X || SOC_RT305X || SOC_RT3883 || SOC_MT7620
 	default y
 	help
-	  Enable hardware flow offload support using the Ralink PPE.
+	  Enable hardware flow offload using the integrated Packet
+	  Processing Engine (PPE).
+
+	  Supported routed and NAT flows can be forwarded directly
+	  by the hardware, reducing CPU load and improving network
+	  throughput.
 
 config RALINK_FE_PPE_V1
 	bool

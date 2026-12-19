@@ -19,6 +19,7 @@
 #include <linux/tcp.h>
 #include <linux/u64_stats_sync.h>
 
+#include <net/dsa.h>
 #include <net/page_pool/helpers.h>
 #include <net/flow_offload.h>
 
@@ -26,8 +27,8 @@
 #include "ralink_gmac.h"
 #include "ralink_gsw.h"
 #include "ralink_esw.h"
-#include "ra_ppe.h"
-#include "ra_acl_v1.h"
+#include "ralink_ppe.h"
+#include "ralink_acl_v1.h"
 #include "ralink_fe_tc.h"
 
 static const struct net_device_ops ralink_fe_netdev_ops;
@@ -615,7 +616,7 @@ ralink_fe_tx_prepare_vlan(struct ralink_fe_priv *priv, struct sk_buff **pskb,
 
 	if (tagged && skb->vlan_proto == htons(ETH_P_8021Q) &&
 		!(skb_vlan_tag_get(skb) & VLAN_CFI_MASK) &&
-		priv->soc->tx4_port != RA_TX4_NONE)
+		priv->soc->tx4_port != RALINK_TX4_NONE)
 		vidx = ralink_fe_vlan_cache_alloc(priv, vid);
 
 	spin_unlock_bh(&priv->vlan_lock);
@@ -989,7 +990,7 @@ static netdev_tx_t ralink_fe_start_xmit(struct sk_buff *skb,
 		goto drop;
 	}
 
-	if (priv->soc->tx4_port == RA_TX4_NONE) {
+	if (priv->soc->tx4_port == RALINK_TX4_NONE) {
 		insert_tag = priv->esw && !priv->esw->passthrough &&
 			     (base_info & TX4_DMA_INSV);
 		txinfo = 0;
@@ -1071,7 +1072,7 @@ static void ralink_fe_setup_netdev(struct net_device *ndev,
 	if (priv->soc->cdm_regs)
 		ndev->hw_features |= NETIF_F_IP_CSUM;
 
-	if (priv->soc->tx4_port != RA_TX4_NONE)
+	if (priv->soc->tx4_port != RALINK_TX4_NONE)
 		ndev->hw_features |= NETIF_F_HW_VLAN_CTAG_TX;
 
 	/* TSO and IPv6 checksum offload are supported from MT7620 ECO 5. */
@@ -1115,7 +1116,7 @@ ralink_fe_alloc_port(struct ralink_fe_priv *priv,
 		return ERR_PTR(-ENOMEM);
 
 	SET_NETDEV_DEV(ndev, priv->dev);
-
+	ndev->dev.of_node = np;
 	port = netdev_priv(ndev);
 
 	port->fe = priv;
@@ -1208,7 +1209,7 @@ static int ralink_fe_start(struct ralink_fe_priv *priv)
 	if (IS_ENABLED(CONFIG_RALINK_FE_ESW) && priv->esw &&
 	    !priv->esw->passthrough) {
 		/* SDMA uses immutable in-memory tags instead of CDM slots. */
-		if (priv->soc->tx4_port != RA_TX4_NONE) {
+		if (priv->soc->tx4_port != RALINK_TX4_NONE) {
 			spin_lock_bh(&priv->vlan_lock);
 			for (q = 0; q < 2 * RALINK_ESW_CPU_PORT; q++)
 				ralink_fe_vlan_id_write_locked(priv, q,
@@ -1235,7 +1236,7 @@ static int ralink_fe_start(struct ralink_fe_priv *priv)
 	writel(0xffffffff, priv->int_status);
 
 	if (IS_ENABLED(CONFIG_RALINK_FE_PPE) && priv->ppe) {
-		err = ra_ppe_start(priv->ppe);
+		err = ralink_ppe_start(priv->ppe);
 		if (err)
 			goto err_napi;
 
@@ -1244,7 +1245,7 @@ static int ralink_fe_start(struct ralink_fe_priv *priv)
 	}
 
 	if (!priv->ppe)
-		ra_acl_v1_start(priv);
+		ralink_acl_v1_start(priv);
 
 	ralink_fe_dma_enable(priv);
 	ralink_fe_irq_enable(priv, priv->irq_mask_all);
@@ -1253,7 +1254,7 @@ static int ralink_fe_start(struct ralink_fe_priv *priv)
 
 err_napi:
 	if (IS_ENABLED(CONFIG_RALINK_FE_PPE))
-		ra_ppe_stop(priv->ppe);
+		ralink_ppe_stop(priv->ppe);
 	napi_disable(&priv->rx_napi_all);
 	napi_disable(&priv->tx_napi_all);
 err_release_rings:
@@ -1294,9 +1295,9 @@ static void ralink_fe_stop(struct ralink_fe_priv *priv)
 	cancel_work_sync(&priv->dim.tx.core.work);
 
 	if (IS_ENABLED(CONFIG_RALINK_FE_PPE) && priv->ppe)
-		ra_ppe_stop(priv->ppe);
+		ralink_ppe_stop(priv->ppe);
 	if (!priv->ppe)
-		ra_acl_v1_stop(priv);
+		ralink_acl_v1_stop(priv);
 
 	if (ralink_fe_dma_disable(priv)) {
 		dev_err(priv->dev, "DMA did not stop cleanly\n");
@@ -1339,6 +1340,7 @@ static int ralink_port_open(struct net_device *ndev)
 	struct ralink_port *port = netdev_priv(ndev);
 	struct ralink_fe_priv *priv = port->fe;
 	int err;
+	u16 tpid = ETH_P_8021Q;
 
 	if (!priv->users) {
 		err = ralink_fe_start(priv);
@@ -1354,6 +1356,22 @@ static int ralink_port_open(struct net_device *ndev)
 		netif_carrier_on(ndev);
 
 	WRITE_ONCE(port->active, true);
+
+#if IS_ENABLED(CONFIG_NET_DSA)
+	if (priv->ppe && netdev_uses_dsa(ndev)) {
+		switch (ndev->dsa_ptr->tag_ops->proto) {
+		case DSA_TAG_PROTO_RTL4_9:
+		case DSA_TAG_PROTO_RTL4_A:
+			tpid = ETH_P_REALTEK;
+			break;
+		default:
+			break;
+		}
+	}
+#endif
+	ralink_fe_m32(priv, FE_GLO_CFG,
+		FE_EXT_VLAN,
+		FIELD_PREP(FE_EXT_VLAN, tpid));
 
 	ralink_port_start_queues(port);
 
@@ -1545,10 +1563,12 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q)
 	struct page *page;
 	dma_addr_t dma;
 	u32 rxinfo2, rxinfo4, len;
+	u8 sp, reason;
+	u16 foe = U16_MAX;
 	bool esw_steering = IS_ENABLED(CONFIG_RALINK_FE_ESW) && priv->esw &&
 			    !priv->esw->passthrough;
+	bool keepalive;
 	int ret = 0;
-	u8 sp;
 
 	rxinfo2 = READ_ONCE(d->info2);
 	if (!(rxinfo2 & RX2_DMA_DONE))
@@ -1567,10 +1587,6 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q)
 	}
 
 	if (IS_ENABLED(CONFIG_RALINK_FE_PPE) && priv->ppe) {
-		u16 foe = U16_MAX;
-		bool keepalive;
-		u8 reason;
-
 		if (priv->rx4_v2) {
 			reason = RX4_V2_REASON_GET(rxinfo4);
 			foe = RX4_V2_FOE_GET(rxinfo4);
@@ -1584,7 +1600,7 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q)
 		keepalive = reason == priv->ppe_reason_keepalive;
 		if (foe != U16_MAX &&
 		    (keepalive || reason == priv->ppe_reason_unbind_rate))
-			ra_ppe_offload_check(priv->ppe, foe, keepalive);
+			ralink_ppe_offload_check(priv->ppe, foe, reason, NULL);
 
 		/* Keepalives are synthetic; rate-reach packets continue RX. */
 		if (keepalive) {
@@ -1663,11 +1679,25 @@ rx_build_skb:
 	else
 		skb_checksum_none_assert(skb);
 
+	if (reason == priv->ppe_reason_force_cpu) {
+		rcu_read_lock();
+
+		if (ralink_ppe_offload_check(priv->ppe, foe, reason, skb) &&
+		    likely(skb->dev))
+			dev_queue_xmit(skb);
+		else
+			dev_kfree_skb_any(skb);
+
+		rcu_read_unlock();
+
+		goto rx_rearm;
+	}
+
 	skb->protocol = eth_type_trans(skb, port->ndev);
-#if IS_ENABLED(CONFIG_RALINK_GSW_SWITCHDEV)
-	if (priv->gsw)
-		skb->offload_fwd_mark = READ_ONCE(port->offload_fwd_mark);
+#ifdef CONFIG_NET_SWITCHDEV
+	skb->offload_fwd_mark = READ_ONCE(port->offload_fwd_mark);
 #endif
+
 	napi_gro_receive(&priv->rx_napi_all, skb);
 
 	ret = len;
@@ -2122,7 +2152,7 @@ static int ralink_fe_alloc_desc(struct ralink_fe_priv *priv)
 	unsigned int tx_size = RALINK_FE_TX_RING_SIZE;
 	int q, err;
 
-	if (priv->soc->tx4_port == RA_TX4_NONE) {
+	if (priv->soc->tx4_port == RALINK_TX4_NONE) {
 		err = ralink_fe_tx_tags_init(priv);
 		if (err)
 			return err;
@@ -2209,16 +2239,16 @@ static void ralink_fe_pdma_sched_init(struct ralink_fe_priv *priv)
 	case RALINK_PDMA_SCHED_NONE:
 		break;
 	case RALINK_PDMA_SCHED_WRR:
-		val = RA_SCH_MODE(RA_SCH_MODE_WRR);
+		val = RALINK_SCH_MODE(RALINK_SCH_MODE_WRR);
 
 		if (!regs->cfg1)
-			val |= RA_FE_SCH_EQUAL_WRR;
+			val |= RALINK_FE_SCH_EQUAL_WRR;
 
 		ralink_fe_w32(priv, regs->cfg0, val);
 
 		if (regs->cfg1)
 			ralink_fe_w32(priv, regs->cfg1,
-				 RA_FE_SCH_EQUAL_WRR);
+				 RALINK_FE_SCH_EQUAL_WRR);
 		break;
 	case RALINK_PDMA_SCHED_SHAPER:
 		ralink_fe_w32(priv, regs->cfg0, PDMA_SHPR_UNLIMITED_EQUAL);
@@ -2244,7 +2274,7 @@ static void ralink_fe_cdm_init(struct ralink_fe_priv *priv)
 	ralink_fe_w32(priv, cdm->csg_cfg, val);
 
 	if (cdm->sch_cfg)
-		ralink_fe_w32(priv, cdm->sch_cfg, RA_FE_SCH_EQUAL_WRR);
+		ralink_fe_w32(priv, cdm->sch_cfg, RALINK_FE_SCH_EQUAL_WRR);
 }
 
 static void ralink_fe_gdma_init(struct ralink_fe_priv *priv,
@@ -2255,9 +2285,8 @@ static void ralink_fe_gdma_init(struct ralink_fe_priv *priv,
 	if (!gdm)
 		return;
 
-	
 	if (gdm->sch_cfg)
-		ralink_fe_w32(priv, gdm->sch_cfg, RA_FE_SCH_EQUAL_WRR);
+		ralink_fe_w32(priv, gdm->sch_cfg, RALINK_FE_SCH_EQUAL_WRR);
 
 	if (gdm->shpr_cfg) {
 		val = ralink_fe_r32(priv, gdm->shpr_cfg);
@@ -2297,7 +2326,7 @@ static void ralink_fe_sdm_init(struct ralink_fe_priv *priv)
 #if IS_ENABLED(CONFIG_RALINK_FE_PPE)
 static int
 ralink_fe_ppe_init(struct ralink_fe_priv *priv,
-	   const struct ra_ppe_ops *ops)
+	   const struct ralink_ppe_ops *ops)
 {
 	struct device *dev = priv->dev;
 	int err;
@@ -2311,7 +2340,7 @@ ralink_fe_ppe_init(struct ralink_fe_priv *priv,
 
 	priv->ppe->ops = ops;
 
-	err = ra_ppe_init(priv);
+	err = ralink_ppe_init(priv);
 	if (err) {
 		priv->ppe = NULL;
 		return err;
@@ -2324,6 +2353,7 @@ ralink_fe_ppe_init(struct ralink_fe_priv *priv,
 	 */
 	priv->ppe_reason_unbind_rate = ops->cpu_reason_unbind_rate;
 	priv->ppe_reason_keepalive = ops->cpu_reason_keepalive;
+	priv->ppe_reason_force_cpu = ops->cpu_reason_force_cpu;
 
 	return 0;
 }
@@ -2442,19 +2472,19 @@ static void ralink_fe_hw_cleanup(struct ralink_fe_priv *priv)
 		clk_disable_unprepare(priv->clk);
 }
 
-static const struct ra_ppe_match_data ra_ppe_v1_data = {
-	.ops = RA_PPE_V1_OPS,
+static const struct ralink_ppe_match_data ralink_ppe_v1_data = {
+	.ops = RALINK_PPE_V1_OPS,
 	.name = "PPEv1",
 };
 
-static const struct ra_ppe_match_data ra_ppe_v2_data = {
-	.ops = RA_PPE_V2_OPS,
+static const struct ralink_ppe_match_data ralink_ppe_v2_data = {
+	.ops = RALINK_PPE_V2_OPS,
 	.name = "PPEv2",
 };
 
 static const struct of_device_id ralink_ppe_of_match[] = {
-	{ .compatible = "ralink,rt2880-ppe", .data = &ra_ppe_v1_data },
-	{ .compatible = "ralink,mt7620-ppe", .data = &ra_ppe_v2_data },
+	{ .compatible = "ralink,rt2880-ppe", .data = &ralink_ppe_v1_data },
+	{ .compatible = "ralink,mt7620-ppe", .data = &ralink_ppe_v2_data },
 	{ }
 };
 
@@ -2480,7 +2510,7 @@ ralink_fe_get_ppe_match(struct ralink_fe_priv *priv,
 
 static int ralink_fe_ppe_probe(struct ralink_fe_priv *priv)
 {
-	const struct ra_ppe_match_data *data;
+	const struct ralink_ppe_match_data *data;
 	const struct of_device_id *match;
 	struct device_node *np = NULL;
 
@@ -2493,7 +2523,7 @@ static int ralink_fe_ppe_probe(struct ralink_fe_priv *priv)
 
 	/* An optional PPE child must correspond to a supported generation. */
 	if (!priv->soc->foe_entries ||
-	    priv->rx4_v2 != (data == &ra_ppe_v2_data))
+	    priv->rx4_v2 != (data == &ralink_ppe_v2_data))
 		return -EINVAL;
 
 	return ralink_fe_ppe_init(priv, data->ops);
@@ -2651,7 +2681,7 @@ static int ralink_fe_probe(struct platform_device *pdev)
 #endif
 
 	/* Policy state has its own lifetime, regardless of FOE allocation. */
-	err = ra_acl_v1_init(priv);
+	err = ralink_acl_v1_init(priv);
 	if (err)
 		goto err_irq;
 
@@ -2671,9 +2701,9 @@ static int ralink_fe_probe(struct platform_device *pdev)
 
 err_irq:
 	ralink_fe_unregister_ports(priv);
-	ra_acl_v1_deinit(priv);
+	ralink_acl_v1_deinit(priv);
 	if (IS_ENABLED(CONFIG_RALINK_FE_PPE)) {
-		ra_ppe_deinit(priv->ppe);
+		ralink_ppe_deinit(priv->ppe);
 		priv->ppe = NULL;
 	}
 	devm_free_irq(dev, priv->irq, priv);
@@ -2701,9 +2731,9 @@ static void ralink_fe_remove(struct platform_device *pdev)
 
 	ralink_fe_tc_deinit(priv);
 	ralink_fe_unregister_ports(priv);
-	ra_acl_v1_deinit(priv);
+	ralink_acl_v1_deinit(priv);
 	if (IS_ENABLED(CONFIG_RALINK_FE_PPE)) {
-		ra_ppe_deinit(priv->ppe);
+		ralink_ppe_deinit(priv->ppe);
 		priv->ppe = NULL;
 	}
 
@@ -2827,7 +2857,7 @@ static const struct ralink_fe_soc_data rt2880_data = {
 	.txqs = 1,
 	.rxqs = 1,
 
-	.tx4_port = RA_TX4_PNQN,
+	.tx4_port = RALINK_TX4_PNQN,
 	.vlan_id_base = 0xa8,
 	/* GDM: enable checksum verification */
 	.rx_csum_ctrl = 0x0020,
@@ -2859,7 +2889,7 @@ static const struct ralink_fe_soc_data rt305x_data = {
 	.txqs = 4,
 	.rxqs = 1,
 
-	.tx4_port = RA_TX4_PNQN,
+	.tx4_port = RALINK_TX4_PNQN,
 	.vlan_id_base = 0xa8,
 	/* GDM: enable checksum verification */
 	.rx_csum_ctrl = 0x0020,
@@ -2893,7 +2923,7 @@ static const struct ralink_fe_soc_data rt3883_data = {
 	.rxqs = 1,
 
 	.rx4_sp_direct = true,
-	.tx4_port = RA_TX4_PNQN,
+	.tx4_port = RALINK_TX4_PNQN,
 	.vlan_id_base = 0xa8,
 	/* GDM: enable checksum verification */
 	.rx_csum_ctrl = 0x0020,
@@ -2914,7 +2944,7 @@ static const struct ralink_fe_soc_data rt5350_data = {
 	.name = "rt5350",
 	.init = ralink_esw_init,
 	.esw_per_vlan_untag = true,
-	.esw_ingress_rate_limit = true,
+	.esw_rate_limit = true,
 	.reg_map = &pdma_v2_regs,
 	.pdma_bt_size = PDMA_BT_SIZE_8WORDS,
 
@@ -2926,7 +2956,7 @@ static const struct ralink_fe_soc_data rt5350_data = {
 	.rxqs = 2,
 
 	.rx4_sp_direct = true,
-	.tx4_port = RA_TX4_NONE,
+	.tx4_port = RALINK_TX4_NONE,
 
 	/* RT5350 SDM:
 	 * clear drop-on-checksum-error bits so errors are reported in RXD.
@@ -2959,7 +2989,7 @@ static const struct ralink_fe_soc_data mt7620_data = {
 	.rx4_v2 = true,
 	.rx4_sp_direct = true,
 	.has_tso = true,
-	.tx4_port = RA_TX4_FP,
+	.tx4_port = RALINK_TX4_FP,
 	.vlan_id_base = 0x430,
 	/* MT7620 GDM: enable checksum verification */
 	.rx_csum_ctrl = 0x0600,
@@ -2980,7 +3010,7 @@ static const struct ralink_fe_soc_data mt76x8_data = {
 	.name = "mt76x8",
 	.init = ralink_esw_init,
 	.esw_per_vlan_untag = true,
-	.esw_ingress_rate_limit = true,
+	.esw_rate_limit = true,
 	.reg_map = &pdma_v2_regs,
 	.pdma_bt_size = PDMA_BT_SIZE_16WORDS,
 
@@ -2992,7 +3022,7 @@ static const struct ralink_fe_soc_data mt76x8_data = {
 	.rxqs = 2,
 
 	.rx4_sp_direct = true,
-	.tx4_port = RA_TX4_NONE,
+	.tx4_port = RALINK_TX4_NONE,
 	/* MT76x8 SDM:
 	 * clear drop-on-checksum-error bits so errors are reported in RXD.
 	 */

@@ -504,13 +504,33 @@ static void ralink_esw_setup_standalone(struct ralink_esw *esw)
 		       RALINK_ESW_POC0_DIS_PORT_MASK);
 
 	/*
-	 * Initialize buffer thresholds to their hardware defaults.
-	 * Use equal-weight WRR for all four CoS queues.
+	 * Initialize buffer thresholds.
+	 * Increase the per-port threshold to allow effective WRR
+	 * scheduling with flow control enabled.
 	 */
-	ralink_esw_w32(esw, RALINK_ESW_FCT0, 0xffc86e5a);
-	ralink_esw_w32(esw, RALINK_ESW_FCT1, 0x00000014);
-	ralink_esw_w32(esw, RALINK_ESW_PFC0, 0x0f001111);
-	ralink_esw_w32(esw, RALINK_ESW_PFC2, 0x03030303);
+	ralink_esw_w32(esw, RALINK_ESW_FCT0,
+		       FIELD_PREP(RALINK_ESW_FC_RLS_TH, 255) |
+		       FIELD_PREP(RALINK_ESW_FC_SET_TH, 200) |
+		       FIELD_PREP(RALINK_ESW_DROP_RLS_TH, 110) |
+		       FIELD_PREP(RALINK_ESW_DROP_SET_TH, 90));
+
+	ralink_esw_w32(esw, RALINK_ESW_FCT1,
+		       FIELD_PREP(RALINK_ESW_PORT_TH, 80));
+
+	/* Equal-weight WRR, retain flow control for all priorities. */
+	ralink_esw_w32(esw, RALINK_ESW_PFC0,
+		       FIELD_PREP(RALINK_ESW_MTCC_LMT, 15) |
+		       FIELD_PREP(RALINK_ESW_WRR_VO, 1) |
+		       FIELD_PREP(RALINK_ESW_WRR_CL, 1) |
+		       FIELD_PREP(RALINK_ESW_WRR_BE, 1) |
+		       FIELD_PREP(RALINK_ESW_WRR_BK, 1));
+
+	/* Minimum buffer allocation per CoS queue. */
+	ralink_esw_w32(esw, RALINK_ESW_PFC2,
+		       FIELD_PREP(RALINK_ESW_MIN_VO, 3) |
+		       FIELD_PREP(RALINK_ESW_MIN_CL, 3) |
+		       FIELD_PREP(RALINK_ESW_MIN_BE, 3) |
+		       FIELD_PREP(RALINK_ESW_MIN_BK, 3));
 
 	/* Internal CPU port 6; keep the working host flooding policy. */
 	ralink_esw_w32(esw, RALINK_ESW_SOCPC,
@@ -666,6 +686,7 @@ struct ralink_port *ralink_esw_rx_port(struct ralink_fe_priv *priv,
 
 	sp = tpid & RALINK_ESW_TPID_PORT_MASK;
 	vid = ntohs(vh->h_vlan_TCI) & VLAN_VID_MASK;
+	skb->priority = FIELD_GET(VLAN_PRIO_MASK, ntohs(vh->h_vlan_TCI));
 
 	if (vid >= RALINK_ESW_PORT_VID(RALINK_ESW_CPU_PORT - 1) &&
 	    vid <= RALINK_ESW_PORT_VID(0)) {
@@ -793,18 +814,18 @@ int ralink_esw_tx_prepare(struct ralink_port *port, struct sk_buff **pskb,
 }
 
 #define ESW_TX_PORT(p) { \
-	[RA_TX_STANDALONE] = { \
-		ESW_TXQ(p, 2, 0, 0), ESW_TXQ(p, 2, 1, 0), \
-		ESW_TXQ(p, 2, 2, 1), ESW_TXQ(p, 2, 3, 1), \
+	[RALINK_TX_STANDALONE] = { \
+		ESW_TXQ(p, 2, 0, 0), ESW_TXQ(p, 2, 2, 0), \
+		ESW_TXQ(p, 2, 2, 1), ESW_TXQ(p, 2, 2, 1), \
 	}, \
-	[RA_TX_BRIDGED] = { \
+	[RALINK_TX_BRIDGED] = { \
 		ESW_TXQ(p, 1, 0, 2), ESW_TXQ(p, 1, 1, 2), \
 		ESW_TXQ(p, 1, 2, 3), ESW_TXQ(p, 1, 3, 3), \
 	}, \
 }
 
 static const struct ralink_tx_queue
-ralink_esw_tx_profiles[RALINK_ESW_CPU_PORT][RA_TX_PROFILES]
+ralink_esw_tx_profiles[RALINK_ESW_CPU_PORT][RALINK_TX_PROFILES]
 		      [RALINK_MAX_TX_QUEUES] = {
 	ESW_TX_PORT(0),
 	ESW_TX_PORT(1),
@@ -825,7 +846,7 @@ static const struct ralink_tx_queue ralink_esw_passthrough_txq[] = {
 
 /* Rates are bytes/sec; choose the finest representable tick. */
 int ralink_esw_set_rate(struct ralink_port *port, bool ingress,
-                        u64 rate, u32 burst)
+			u64 rate, u32 burst)
 {
 	static const u16 ticks[] = { 512, 128, 32, 8 };
 	struct ralink_esw *esw = port->fe->esw;
@@ -836,8 +857,10 @@ int ralink_esw_set_rate(struct ralink_port *port, bool ingress,
 	if (!esw || port->id > 4 ||
 	    !(esw->user_port_mask & BIT(port->id)))
 		return -EOPNOTSUPP;
-	if (ingress && !port->fe->soc->esw_ingress_rate_limit)
+
+	if (!port->fe->soc->esw_rate_limit)
 		return -EOPNOTSUPP;
+
 	if (rate > 12500000 || (ingress && rate && (!burst || burst > U16_MAX)))
 		return -ERANGE;
 
@@ -857,12 +880,12 @@ int ralink_esw_set_rate(struct ralink_port *port, bool ingress,
 	if (ingress) {
 		reg = RALINK_ESW_P01_ING_CTRL;
 		mask |= RALINK_ESW_INGRESS_CTRL | RALINK_ESW_INGRESS_FLOW_CTRL |
-		        RALINK_ESW_INGRESS_MGMT_BYPASS;
+			RALINK_ESW_INGRESS_MGMT_BYPASS;
 		if (rate) {
 			val |= RALINK_ESW_INGRESS_CTRL;
 			/* Preserve the legacy threshold programming. */
 			ralink_esw_rmw(esw, RALINK_ESW_P0_ING_THRES + port->id * 4,
-			               RALINK_ESW_INGRESS_FC_ON_THRES, burst);
+					RALINK_ESW_INGRESS_FC_ON_THRES, burst);
 		}
 	} else {
 		reg = RALINK_ESW_P01_EG_CTRL;
@@ -870,8 +893,9 @@ int ralink_esw_set_rate(struct ralink_port *port, bool ingress,
 		if (rate)
 			val |= RALINK_ESW_EGRESS_CTRL;
 	}
+
 	ralink_esw_rmw(esw, reg + (port->id / 2) * 4,
-	               mask << shift, val << shift);
+			mask << shift, val << shift);
 	return 0;
 }
 
@@ -894,15 +918,15 @@ static int ralink_esw_add_port(struct ralink_fe_priv *priv,
 	port->sp = id;
 	port->mac_ops = &ralink_esw_phylink_mac_ops;
 	if (esw->passthrough) {
-		port->tx_profiles[RA_TX_STANDALONE] = ralink_esw_passthrough_txq;
-		port->tx_profiles[RA_TX_BRIDGED] = ralink_esw_passthrough_txq;
+		port->tx_profiles[RALINK_TX_STANDALONE] = ralink_esw_passthrough_txq;
+		port->tx_profiles[RALINK_TX_BRIDGED] = ralink_esw_passthrough_txq;
 	} else {
-		port->tx_profiles[RA_TX_STANDALONE] =
-				ralink_esw_tx_profiles[id][RA_TX_STANDALONE];
-		port->tx_profiles[RA_TX_BRIDGED] =
-				ralink_esw_tx_profiles[id][RA_TX_BRIDGED];
+		port->tx_profiles[RALINK_TX_STANDALONE] =
+				ralink_esw_tx_profiles[id][RALINK_TX_STANDALONE];
+		port->tx_profiles[RALINK_TX_BRIDGED] =
+				ralink_esw_tx_profiles[id][RALINK_TX_BRIDGED];
 	}
-	port->tx_profile = RA_TX_STANDALONE;
+	port->tx_profile = RALINK_TX_STANDALONE;
 
 	config = &port->phylink_config;
 	config->mac_capabilities = MAC_10 | MAC_100 | MAC_SYM_PAUSE;

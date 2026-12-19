@@ -10,6 +10,6 @@ int ralink_fe_tc_init(struct ralink_fe_priv *priv);
 void ralink_fe_tc_deinit(struct ralink_fe_priv *priv);
 
 int ralink_fe_setup_tc(struct net_device *dev,
-                       enum tc_setup_type type, void *type_data);
+			enum tc_setup_type type, void *type_data);
 
-#endif
+#endif /* _RALINK_FE_TC_H */

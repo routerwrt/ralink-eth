@@ -14,26 +14,26 @@
 
 #include "ralink_fe.h"
 #include "ralink_gsw.h"
-#include "ra_ppe.h"
-#include "ra_ppe_offload.h"
-#include "ra_ppe_v2_foe.h"
-#include "ra_ppe_v2_regs.h"
+#include "ralink_ppe.h"
+#include "ralink_ppe_offload.h"
+#include "ralink_ppe_v2_foe.h"
+#include "ralink_ppe_v2_regs.h"
 
 /*
  * PPEv2-private flow state.
  *
- * struct ra_flow_entry must remain first: the generic offload layer
+ * struct ralink_flow_entry must remain first: the generic offload layer
  * owns rhashtable and RCU lifetime through that pointer.
  */
-struct ra_ppe_v2_flow_entry {
-	struct ra_flow_entry flow;
+struct ralink_ppe_v2_flow_entry {
+	struct ralink_flow_entry flow;
 
 	/*
 	 * Immutable PPEv2 BIND template after publication to the software
 	 * flow tables. RX copies it and supplies the exact tuple learned by
 	 * hardware before committing the FOE entry.
 	 */
-	struct ra_ppe_v2_foe_entry bind;
+	struct ralink_ppe_v2_foe_entry bind;
 };
 
 /*
@@ -42,7 +42,7 @@ struct ra_ppe_v2_flow_entry {
  * PPEv2 describes the resulting VLAN stack rather than PPEv1-style
  * INSERT/DELETE/MODIFY operations.
  */
-struct ra_ppe_v2_output {
+struct ralink_ppe_v2_output {
 	u16 vlan1;
 	u16 vlan2;
 	u8 vlan_layers;
@@ -56,26 +56,26 @@ struct ra_ppe_v2_output {
 	u8 fpidx;
 };
 
-static inline struct ra_ppe_v2_flow_entry *
-ra_ppe_v2_flow_entry(struct ra_flow_entry *flow)
+static inline struct ralink_ppe_v2_flow_entry *
+ralink_ppe_v2_flow_entry(struct ralink_flow_entry *flow)
 {
-	return container_of(flow, struct ra_ppe_v2_flow_entry, flow);
+	return container_of(flow, struct ralink_ppe_v2_flow_entry, flow);
 }
 
-static inline struct ra_ppe_v2_foe_entry *
-ra_ppe_v2_foe_entry(struct ra_ppe *ppe, u32 index)
+static inline struct ralink_ppe_v2_foe_entry *
+ralink_ppe_v2_foe_entry(struct ralink_ppe *ppe, u32 index)
 {
-	return (struct ra_ppe_v2_foe_entry *)ppe->foe_table + index;
+	return (struct ralink_ppe_v2_foe_entry *)ppe->foe_table + index;
 }
 
-static u16 ra_ppe_v2_vlan_tci(u16 vid, u8 prio)
+static u16 ralink_ppe_v2_vlan_tci(u16 vid, u8 prio)
 {
 	return (vid & VLAN_VID_MASK) |
 	       ((prio << VLAN_PRIO_SHIFT) & VLAN_PRIO_MASK);
 }
 
 static void
-ra_ppe_v2_ipv6_to_foe(u32 dst[4], const struct in6_addr *src)
+ralink_ppe_v2_ipv6_to_foe(u32 dst[4], const struct in6_addr *src)
 {
 	int i;
 
@@ -84,7 +84,7 @@ ra_ppe_v2_ipv6_to_foe(u32 dst[4], const struct in6_addr *src)
 }
 
 static void
-ra_ppe_v2_ipv6_from_foe(struct in6_addr *dst, const u32 src[4])
+ralink_ppe_v2_ipv6_from_foe(struct in6_addr *dst, const u32 src[4])
 {
 	int i;
 
@@ -94,18 +94,18 @@ ra_ppe_v2_ipv6_from_foe(struct in6_addr *dst, const u32 src[4])
 }
 
 static bool
-ra_ppe_v2_flow_key_from_foe(struct ra_flow_key *key,
-			    const struct ra_ppe_v2_foe_entry *foe)
+ralink_ppe_v2_flow_key_from_foe(struct ralink_flow_key *key,
+			    const struct ralink_ppe_v2_foe_entry *foe)
 {
 	u32 ib1 = READ_ONCE(foe->info_blk1);
 
 	memset(key, 0, sizeof(*key));
 
-	key->ip_proto = (ib1 & RA_PPE_V2_IB1_UDP) ?
+	key->ip_proto = (ib1 & RALINK_PPE_V2_IB1_UDP) ?
 			IPPROTO_UDP : IPPROTO_TCP;
 
-	switch (FIELD_GET(RA_PPE_V2_IB1_PKT_TYPE, ib1)) {
-	case RA_PPE_V2_FOE_IPV4_HNAPT:
+	switch (FIELD_GET(RALINK_PPE_V2_IB1_PKT_TYPE, ib1)) {
+	case RALINK_PPE_V2_FOE_IPV4_HNAPT:
 		key->n_proto = htons(ETH_P_IP);
 
 		key->src_port = htons(foe->ipv4.sport);
@@ -116,15 +116,15 @@ ra_ppe_v2_flow_key_from_foe(struct ra_flow_key *key,
 
 		return true;
 
-	case RA_PPE_V2_FOE_IPV6_5T_ROUTE:
+	case RALINK_PPE_V2_FOE_IPV6_5T_ROUTE:
 		key->n_proto = htons(ETH_P_IPV6);
 
 		key->src_port = htons(foe->ipv6_5t.sport);
 		key->dst_port = htons(foe->ipv6_5t.dport);
 
-		ra_ppe_v2_ipv6_from_foe(&key->src.ipv6,
+		ralink_ppe_v2_ipv6_from_foe(&key->src.ipv6,
 					foe->ipv6_5t.sip);
-		ra_ppe_v2_ipv6_from_foe(&key->dst.ipv6,
+		ralink_ppe_v2_ipv6_from_foe(&key->dst.ipv6,
 					foe->ipv6_5t.dip);
 
 		return true;
@@ -135,22 +135,22 @@ ra_ppe_v2_flow_key_from_foe(struct ra_flow_key *key,
 }
 
 static bool
-ra_ppe_v2_flow_foe_matches(const struct ra_ppe_v2_foe_entry *foe,
-			   const struct ra_flow_key *key)
+ralink_ppe_v2_flow_foe_matches(const struct ralink_ppe_v2_foe_entry *foe,
+			   const struct ralink_flow_key *key)
 {
-	struct ra_flow_key foe_key;
+	struct ralink_flow_key foe_key;
 
-	if (!ra_ppe_v2_flow_key_from_foe(&foe_key, foe))
+	if (!ralink_ppe_v2_flow_key_from_foe(&foe_key, foe))
 		return false;
 
 	return !memcmp(&foe_key, key, sizeof(foe_key));
 }
 
 static bool
-ra_ppe_v2_flow_foe_is_bound(const struct ra_ppe_v2_foe_entry *foe,
-			    const struct ra_flow_key *key)
+ralink_ppe_v2_flow_foe_is_bound(const struct ralink_ppe_v2_foe_entry *foe,
+			    const struct ralink_flow_key *key)
 {
-	if (ra_ppe_v2_foe_state(foe) != RA_PPE_V2_FOE_STATE_BIND)
+	if (ralink_ppe_v2_foe_state(foe) != RALINK_PPE_V2_FOE_STATE_BIND)
 		return false;
 
 	/*
@@ -160,15 +160,15 @@ ra_ppe_v2_flow_foe_is_bound(const struct ra_ppe_v2_foe_entry *foe,
 	 */
 	dma_rmb();
 
-	return ra_ppe_v2_flow_foe_matches(foe, key);
+	return ralink_ppe_v2_flow_foe_matches(foe, key);
 }
 
 static void
-ra_ppe_v2_foe_commit_locked(struct ra_ppe *ppe, u32 index,
-			    const struct ra_ppe_v2_foe_entry *entry)
+ralink_ppe_v2_foe_commit_locked(struct ralink_ppe *ppe, u32 index,
+			    const struct ralink_ppe_v2_foe_entry *entry)
 {
-	struct ra_ppe_v2_foe_entry bind;
-	struct ra_ppe_v2_foe_entry *dst;
+	struct ralink_ppe_v2_foe_entry bind;
+	struct ralink_ppe_v2_foe_entry *dst;
 	u32 ib1, final_ib1;
 	u16 timestamp;
 
@@ -179,18 +179,18 @@ ra_ppe_v2_foe_commit_locked(struct ra_ppe *ppe, u32 index,
 
 	bind = *entry;
 
-	timestamp = ra_ppe_r32(ppe, RA_V2_REG_FOE_TS) &
-		    FIELD_MAX(RA_PPE_V2_IB1_BIND_TIMESTAMP);
+	timestamp = ralink_ppe_r32(ppe, RALINK_V2_REG_FOE_TS) &
+		    FIELD_MAX(RALINK_PPE_V2_IB1_BIND_TIMESTAMP);
 
 	ib1 = bind.info_blk1;
-	ib1 &= ~(RA_PPE_V2_IB1_BIND_TIMESTAMP |
-		 RA_PPE_V2_IB1_TTL |
-		 RA_PPE_V2_IB1_STATE);
+	ib1 &= ~(RALINK_PPE_V2_IB1_BIND_TIMESTAMP |
+		 RALINK_PPE_V2_IB1_TTL |
+		 RALINK_PPE_V2_IB1_STATE);
 
-	ib1 |= FIELD_PREP(RA_PPE_V2_IB1_BIND_TIMESTAMP, timestamp);
-	ib1 |= RA_PPE_V2_IB1_TTL;
-	ib1 |= FIELD_PREP(RA_PPE_V2_IB1_STATE,
-			  RA_PPE_V2_FOE_STATE_BIND);
+	ib1 |= FIELD_PREP(RALINK_PPE_V2_IB1_BIND_TIMESTAMP, timestamp);
+	ib1 |= RALINK_PPE_V2_IB1_TTL;
+	ib1 |= FIELD_PREP(RALINK_PPE_V2_IB1_STATE,
+			  RALINK_PPE_V2_FOE_STATE_BIND);
 
 	final_ib1 = ib1;
 
@@ -199,11 +199,11 @@ ra_ppe_v2_foe_commit_locked(struct ra_ppe *ppe, u32 index,
 	 * after the remaining descriptor words are visible to PPE.
 	 */
 	bind.info_blk1 =
-		(final_ib1 & ~RA_PPE_V2_IB1_STATE) |
-		FIELD_PREP(RA_PPE_V2_IB1_STATE,
-			   RA_PPE_V2_FOE_STATE_INVALID);
+		(final_ib1 & ~RALINK_PPE_V2_IB1_STATE) |
+		FIELD_PREP(RALINK_PPE_V2_IB1_STATE,
+			   RALINK_PPE_V2_FOE_STATE_INVALID);
 
-	dst = ra_ppe_v2_foe_entry(ppe, index);
+	dst = ralink_ppe_v2_foe_entry(ppe, index);
 
 	memcpy(dst, &bind, sizeof(*dst));
 
@@ -213,9 +213,9 @@ ra_ppe_v2_foe_commit_locked(struct ra_ppe *ppe, u32 index,
 }
 
 static void
-ra_ppe_v2_foe_clear_locked(struct ra_ppe *ppe, u32 index)
+ralink_ppe_v2_foe_clear_locked(struct ralink_ppe *ppe, u32 index)
 {
-	struct ra_ppe_v2_foe_entry *foe;
+	struct ralink_ppe_v2_foe_entry *foe;
 	u32 ib1;
 
 	lockdep_assert_held(&ppe->lock);
@@ -223,12 +223,12 @@ ra_ppe_v2_foe_clear_locked(struct ra_ppe *ppe, u32 index)
 	if (WARN_ON_ONCE(index >= ppe->foe_entries))
 		return;
 
-	foe = ra_ppe_v2_foe_entry(ppe, index);
+	foe = ralink_ppe_v2_foe_entry(ppe, index);
 
 	ib1 = READ_ONCE(foe->info_blk1);
-	ib1 &= ~RA_PPE_V2_IB1_STATE;
-	ib1 |= FIELD_PREP(RA_PPE_V2_IB1_STATE,
-			  RA_PPE_V2_FOE_STATE_INVALID);
+	ib1 &= ~RALINK_PPE_V2_IB1_STATE;
+	ib1 |= FIELD_PREP(RALINK_PPE_V2_IB1_STATE,
+			  RALINK_PPE_V2_FOE_STATE_INVALID);
 
 	WRITE_ONCE(foe->info_blk1, ib1);
 
@@ -240,10 +240,10 @@ ra_ppe_v2_foe_clear_locked(struct ra_ppe *ppe, u32 index)
 }
 
 static int
-ra_ppe_v2_resolve_output(struct ra_ppe *ppe,
+ralink_ppe_v2_resolve_output(struct ralink_ppe *ppe,
 			 struct flow_cls_offload *f,
-			 const struct ra_flow_data *data,
-			 struct ra_ppe_v2_output *out)
+			 const struct ralink_flow_data *data,
+			 struct ralink_ppe_v2_output *out)
 {
 	const struct ralink_port *port;
 
@@ -263,16 +263,21 @@ ra_ppe_v2_resolve_output(struct ra_ppe *ppe,
 
 	/*
 	 * Native GSW ports require no DSA transport VLAN. FPIDX indexes
-	 * the force-port bitmap programmed by ra_ppe_v2_config_fp_bmap().
+	 * the force-port bitmap programmed by ralink_ppe_v2_config_fp_bmap().
 	 */
 	port = ralink_fe_find_port(ppe->fe, data->out_dev);
-	if (!ppe->fe->gsw || !port || port->id >= RALINK_GSW_CPU_PORT)
-		return -EOPNOTSUPP;
+	if (!port) {
+		out->fpidx = RALINK_GSW_CPU_PORT;
+		out->to_cpu = true;
+	} else {
+		if (port->id >= RALINK_GSW_CPU_PORT)
+			return -EOPNOTSUPP;
 
-	out->fpidx = port->id;
+		out->fpidx = port->id;
+	}
 
 	if (data->vlan.push) {
-		out->vlan1 = ra_ppe_v2_vlan_tci(data->vlan.push_vid,
+		out->vlan1 = ralink_ppe_v2_vlan_tci(data->vlan.push_vid,
 						data->vlan.push_prio);
 		out->vlan_layers = 1;
 	}
@@ -286,38 +291,38 @@ ra_ppe_v2_resolve_output(struct ra_ppe *ppe,
 }
 
 static u32
-ra_ppe_v2_build_ib1(const struct ra_flow_data *data,
-		    const struct ra_ppe_v2_output *out,
-		    enum ra_ppe_v2_foe_type type)
+ralink_ppe_v2_build_ib1(const struct ralink_flow_data *data,
+		    const struct ralink_ppe_v2_output *out,
+		    enum ralink_ppe_v2_foe_type type)
 {
 	u32 ib1;
 
-	ib1 = FIELD_PREP(RA_PPE_V2_IB1_PKT_TYPE, type);
+	ib1 = FIELD_PREP(RALINK_PPE_V2_IB1_PKT_TYPE, type);
 
 	if (data->l4proto == IPPROTO_UDP)
-		ib1 |= RA_PPE_V2_IB1_UDP;
+		ib1 |= RALINK_PPE_V2_IB1_UDP;
 
-	ib1 |= FIELD_PREP(RA_PPE_V2_IB1_VLAN_LAYER,
+	ib1 |= FIELD_PREP(RALINK_PPE_V2_IB1_VLAN_LAYER,
 			  out->vlan_layers);
 
 	if (out->pppoe)
-		ib1 |= RA_PPE_V2_IB1_PPPOE;
+		ib1 |= RALINK_PPE_V2_IB1_PPPOE;
 
-	ib1 |= RA_PPE_V2_IB1_TTL;
-	ib1 |= RA_PPE_V2_IB1_KEEPALIVE;
+	ib1 |= RALINK_PPE_V2_IB1_TTL;
+	ib1 |= RALINK_PPE_V2_IB1_KEEPALIVE;
 
 	/*
 	 * STATIC, cache and tunnel-removal policy remain disabled.
 	 * Timestamp and final state are supplied when the entry is bound.
 	 */
-	ib1 |= FIELD_PREP(RA_PPE_V2_IB1_STATE,
-			  RA_PPE_V2_FOE_STATE_INVALID);
+	ib1 |= FIELD_PREP(RALINK_PPE_V2_IB1_STATE,
+			  RALINK_PPE_V2_FOE_STATE_INVALID);
 
 	return ib1;
 }
 
 static u32
-ra_ppe_v2_build_ib2(const struct ra_ppe_v2_output *out)
+ralink_ppe_v2_build_ib2(const struct ralink_ppe_v2_output *out)
 {
 	u32 ib2;
 	u8 port_mg = 0x3f;
@@ -327,23 +332,23 @@ ra_ppe_v2_build_ib2(const struct ra_ppe_v2_output *out)
 	 * Only the force-port index is required for the basic routed
 	 * offload path. QoS, metering and accounting remain disabled.
 	 */
-	ib2 = FIELD_PREP(RA_PPE_V2_IB2_FPIDX, out->fpidx) |
-		FIELD_PREP(RA_PPE_V2_IB2_PORT_AG, port_ag) |
-		FIELD_PREP(RA_PPE_V2_IB2_PORT_MG, port_mg);
+	ib2 = FIELD_PREP(RALINK_PPE_V2_IB2_FPIDX, out->fpidx) |
+		FIELD_PREP(RALINK_PPE_V2_IB2_PORT_AG, port_ag) |
+		FIELD_PREP(RALINK_PPE_V2_IB2_PORT_MG, port_mg);
 
 	return ib2;
 }
 
 static void
-ra_ppe_v2_build_ipv4(struct ra_ppe_v2_foe_entry *foe,
-		     const struct ra_flow_data *data,
-		     const struct ra_ppe_v2_output *out)
+ralink_ppe_v2_build_ipv4(struct ralink_ppe_v2_foe_entry *foe,
+		     const struct ralink_flow_data *data,
+		     const struct ralink_ppe_v2_output *out)
 {
-	struct ra_ppe_v2_foe_ipv4 *ipv4 = &foe->ipv4;
+	struct ralink_ppe_v2_foe_ipv4 *ipv4 = &foe->ipv4;
 
 	ipv4->info_blk1 =
-		ra_ppe_v2_build_ib1(data, out,
-				    RA_PPE_V2_FOE_IPV4_HNAPT);
+		ralink_ppe_v2_build_ib1(data, out,
+				    RALINK_PPE_V2_FOE_IPV4_HNAPT);
 
 	ipv4->sip = ntohl(data->src_addr.ipv4);
 	ipv4->dip = ntohl(data->dst_addr.ipv4);
@@ -355,7 +360,7 @@ ra_ppe_v2_build_ipv4(struct ra_ppe_v2_foe_entry *foe,
 	ipv4->new_sport = ntohs(data->new_src_port);
 	ipv4->new_dport = ntohs(data->new_dst_port);
 
-	ipv4->info_blk2 = ra_ppe_v2_build_ib2(out);
+	ipv4->info_blk2 = ralink_ppe_v2_build_ib2(out);
 
 	ipv4->etype = ETH_P_IP;
 
@@ -367,9 +372,9 @@ ra_ppe_v2_build_ipv4(struct ra_ppe_v2_foe_entry *foe,
 	if (out->vlan_layers > 1)
 		ipv4->vlan2 = out->vlan2;
 
-	ra_ppe_v2_foe_set_mac(ipv4->dmac_hi, ipv4->dmac_lo,
+	ralink_ppe_v2_foe_set_mac(ipv4->dmac_hi, ipv4->dmac_lo,
 			      data->eth.h_dest);
-	ra_ppe_v2_foe_set_mac(ipv4->smac_hi, ipv4->smac_lo,
+	ralink_ppe_v2_foe_set_mac(ipv4->smac_hi, ipv4->smac_lo,
 			      data->eth.h_source);
 
 	if (out->pppoe) {
@@ -379,23 +384,23 @@ ra_ppe_v2_build_ipv4(struct ra_ppe_v2_foe_entry *foe,
 }
 
 static void
-ra_ppe_v2_build_ipv6_5t(struct ra_ppe_v2_foe_entry *foe,
-			const struct ra_flow_data *data,
-			const struct ra_ppe_v2_output *out)
+ralink_ppe_v2_build_ipv6_5t(struct ralink_ppe_v2_foe_entry *foe,
+			const struct ralink_flow_data *data,
+			const struct ralink_ppe_v2_output *out)
 {
-	struct ra_ppe_v2_foe_ipv6_5t *ipv6 = &foe->ipv6_5t;
+	struct ralink_ppe_v2_foe_ipv6_5t *ipv6 = &foe->ipv6_5t;
 
 	ipv6->info_blk1 =
-		ra_ppe_v2_build_ib1(data, out,
-				    RA_PPE_V2_FOE_IPV6_5T_ROUTE);
+		ralink_ppe_v2_build_ib1(data, out,
+				    RALINK_PPE_V2_FOE_IPV6_5T_ROUTE);
 
-	ra_ppe_v2_ipv6_to_foe(ipv6->sip, &data->src_addr.ipv6);
-	ra_ppe_v2_ipv6_to_foe(ipv6->dip, &data->dst_addr.ipv6);
+	ralink_ppe_v2_ipv6_to_foe(ipv6->sip, &data->src_addr.ipv6);
+	ralink_ppe_v2_ipv6_to_foe(ipv6->dip, &data->dst_addr.ipv6);
 
 	ipv6->sport = ntohs(data->src_port);
 	ipv6->dport = ntohs(data->dst_port);
 
-	ipv6->info_blk2 = ra_ppe_v2_build_ib2(out);
+	ipv6->info_blk2 = ralink_ppe_v2_build_ib2(out);
 
 	if (out->vlan_layers) {
 		ipv6->vlan1 = out->vlan1;
@@ -405,9 +410,9 @@ ra_ppe_v2_build_ipv6_5t(struct ra_ppe_v2_foe_entry *foe,
 	if (out->vlan_layers > 1)
 		ipv6->vlan2 = out->vlan2;
 
-	ra_ppe_v2_foe_set_mac(ipv6->dmac_hi, ipv6->dmac_lo,
+	ralink_ppe_v2_foe_set_mac(ipv6->dmac_hi, ipv6->dmac_lo,
 			      data->eth.h_dest);
-	ra_ppe_v2_foe_set_mac(ipv6->smac_hi, ipv6->smac_lo,
+	ralink_ppe_v2_foe_set_mac(ipv6->smac_hi, ipv6->smac_lo,
 			      data->eth.h_source);
 
 	if (out->pppoe)
@@ -415,13 +420,13 @@ ra_ppe_v2_build_ipv6_5t(struct ra_ppe_v2_foe_entry *foe,
 }
 
 static int
-ra_ppe_v2_flow_prepare(struct ra_ppe *ppe,
+ralink_ppe_v2_flow_prepare(struct ralink_ppe *ppe,
 		       struct flow_cls_offload *f,
-		       const struct ra_flow_data *data,
-		       struct ra_flow_entry **flow)
+		       const struct ralink_flow_data *data,
+		       struct ralink_flow_entry **flow)
 {
-	struct ra_ppe_v2_flow_entry *entry;
-	struct ra_ppe_v2_output output = {};
+	struct ralink_ppe_v2_flow_entry *entry;
+	struct ralink_ppe_v2_output output = {};
 	int err;
 
 	switch (data->n_proto) {
@@ -456,7 +461,7 @@ ra_ppe_v2_flow_prepare(struct ra_ppe *ppe,
 		return -EOPNOTSUPP;
 	}
 
-	err = ra_ppe_v2_resolve_output(ppe, f, data, &output);
+	err = ralink_ppe_v2_resolve_output(ppe, f, data, &output);
 	if (err)
 		return err;
 
@@ -467,9 +472,14 @@ ra_ppe_v2_flow_prepare(struct ra_ppe *ppe,
 	memset(&entry->bind, 0, sizeof(entry->bind));
 
 	if (data->n_proto == htons(ETH_P_IP))
-		ra_ppe_v2_build_ipv4(&entry->bind, data, &output);
+		ralink_ppe_v2_build_ipv4(&entry->bind, data, &output);
 	else
-		ra_ppe_v2_build_ipv6_5t(&entry->bind, data, &output);
+		ralink_ppe_v2_build_ipv6_5t(&entry->bind, data, &output);
+
+	if (output.to_cpu) {
+		entry->flow.out_dev = data->out_dev;
+		dev_hold(entry->flow.out_dev);
+	}
 
 	*flow = &entry->flow;
 
@@ -477,8 +487,8 @@ ra_ppe_v2_flow_prepare(struct ra_ppe *ppe,
 }
 
 static void
-ra_ppe_v2_flow_remove(struct ra_ppe *ppe,
-		      struct ra_flow_entry *entry)
+ralink_ppe_v2_flow_remove(struct ralink_ppe *ppe,
+		      struct ralink_flow_entry *entry)
 {
 	unsigned long flags;
 
@@ -495,10 +505,10 @@ ra_ppe_v2_flow_remove(struct ra_ppe *ppe,
 		 * this software flow.
 		 */
 		if (hash < ppe->foe_entries &&
-		    ra_ppe_v2_flow_foe_is_bound(
-			    ra_ppe_v2_foe_entry(ppe, hash),
+		    ralink_ppe_v2_flow_foe_is_bound(
+			    ralink_ppe_v2_foe_entry(ppe, hash),
 			    &entry->key))
-			ra_ppe_v2_foe_clear_locked(ppe, hash);
+			ralink_ppe_v2_foe_clear_locked(ppe, hash);
 
 		entry->hash_valid = false;
 	}
@@ -507,18 +517,18 @@ ra_ppe_v2_flow_remove(struct ra_ppe *ppe,
 }
 
 static void
-ra_ppe_v2_preserve_learned_tuple(struct ra_ppe_v2_foe_entry *bind,
-				 const struct ra_ppe_v2_foe_entry *hw)
+ralink_ppe_v2_preserve_learned_tuple(struct ralink_ppe_v2_foe_entry *bind,
+				 const struct ralink_ppe_v2_foe_entry *hw)
 {
-	switch (ra_ppe_v2_foe_type(hw)) {
-	case RA_PPE_V2_FOE_IPV4_HNAPT:
+	switch (ralink_ppe_v2_foe_type(hw)) {
+	case RALINK_PPE_V2_FOE_IPV4_HNAPT:
 		bind->ipv4.sip = hw->ipv4.sip;
 		bind->ipv4.dip = hw->ipv4.dip;
 		bind->ipv4.sport = hw->ipv4.sport;
 		bind->ipv4.dport = hw->ipv4.dport;
 		break;
 
-	case RA_PPE_V2_FOE_IPV6_5T_ROUTE:
+	case RALINK_PPE_V2_FOE_IPV6_5T_ROUTE:
 		memcpy(bind->ipv6_5t.sip, hw->ipv6_5t.sip,
 		       sizeof(bind->ipv6_5t.sip));
 		memcpy(bind->ipv6_5t.dip, hw->ipv6_5t.dip,
@@ -534,15 +544,18 @@ ra_ppe_v2_preserve_learned_tuple(struct ra_ppe_v2_foe_entry *bind,
 }
 
 static bool
-ra_ppe_v2_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive)
+ralink_ppe_v2_offload_check(struct ralink_ppe *ppe, u16 foe,
+			u8 reason, struct sk_buff *skb)
 {
-	struct ra_ppe_v2_flow_entry *v2_entry;
-	struct ra_ppe_v2_foe_entry *hw_entry;
-	struct ra_ppe_v2_foe_entry bind;
-	struct ra_flow_entry *entry;
-	struct ra_flow_key key;
+	struct ralink_ppe_v2_flow_entry *v2_entry;
+	struct ralink_ppe_v2_foe_entry *hw_entry;
+	struct ralink_ppe_v2_foe_entry bind;
+	struct ralink_flow_entry *entry;
+	struct ralink_flow_key key;
 	unsigned long flags;
 	bool ret = false;
+	bool keepalive = reason == RALINK_PPE_V2_REASON_HIT_BIND_KA_DUP_OLD_HDR;
+	bool forwared = reason == RALINK_PPE_V2_REASON_HIT_BIND_FORCE_TO_CPU;
 
 	if (!ppe || foe >= ppe->foe_entries)
 		return false;
@@ -551,29 +564,36 @@ ra_ppe_v2_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive)
 
 	spin_lock_irqsave(&ppe->lock, flags);
 
-	hw_entry = ra_ppe_v2_foe_entry(ppe, foe);
+	hw_entry = ralink_ppe_v2_foe_entry(ppe, foe);
 
-	if (keepalive) {
-		if (ra_ppe_v2_foe_state(hw_entry) !=
-		    RA_PPE_V2_FOE_STATE_BIND)
+	if (keepalive || forward) {
+		if (ralink_ppe_v2_foe_state(hw_entry) !=
+		    RALINK_PPE_V2_FOE_STATE_BIND)
 			goto out_unlock;
 	} else {
-		if (!ra_ppe_v2_foe_is_unbind(hw_entry))
+		if (!ralink_ppe_v2_foe_is_unbind(hw_entry))
 			goto out_unlock;
 	}
 
 	dma_rmb();
 
-	if (!ra_ppe_v2_flow_key_from_foe(&key, hw_entry))
+	if (!ralink_ppe_v2_flow_key_from_foe(&key, hw_entry))
 		goto out_unlock;
 
-	entry = ra_ppe_flow_lookup_tuple(ppe, &key);
+	entry = ralink_ppe_flow_lookup_tuple(ppe, &key);
 	if (!entry || entry->dead)
 		goto out_unlock;
 
-	if (keepalive) {
+	if (keepalive || forward) {
 		if (!entry->hash_valid || entry->hash != foe)
 			goto out_unlock;
+
+		if (forward) {
+			if (!entry->out_dev || !skb)
+				goto out_unlock;
+
+			skb->dev = entry->out_dev;
+		}
 
 		WRITE_ONCE(entry->lastused, jiffies);
 		ret = true;
@@ -586,15 +606,15 @@ ra_ppe_v2_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive)
 	 */
 	if (entry->hash_valid && entry->hash != foe) {
 		if (entry->hash < ppe->foe_entries &&
-		    ra_ppe_v2_flow_foe_is_bound(
-			    ra_ppe_v2_foe_entry(ppe, entry->hash),
+		    ralink_ppe_v2_flow_foe_is_bound(
+			    ralink_ppe_v2_foe_entry(ppe, entry->hash),
 			    &entry->key))
 			goto out_unlock;
 
 		entry->hash_valid = false;
 	}
 
-	v2_entry = ra_ppe_v2_flow_entry(entry);
+	v2_entry = ralink_ppe_v2_flow_entry(entry);
 	bind = v2_entry->bind;
 
 	/*
@@ -602,11 +622,11 @@ ra_ppe_v2_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive)
 	 * replacing the UNBIND descriptor with the Linux-authorized BIND
 	 * template.
 	 */
-	ra_ppe_v2_preserve_learned_tuple(&bind, hw_entry);
+	ralink_ppe_v2_preserve_learned_tuple(&bind, hw_entry);
 
-	ra_ppe_v2_foe_commit_locked(ppe, foe, &bind);
+	ralink_ppe_v2_foe_commit_locked(ppe, foe, &bind);
 
-	ra_ppe_v2_cache_clear(ppe);
+	ralink_ppe_v2_cache_clear(ppe);
 
 	entry->hash = foe;
 	entry->hash_valid = true;
@@ -621,8 +641,8 @@ out_unlock:
 	return ret;
 }
 
-const struct ra_ppe_offload_ops ra_ppe_v2_offload_ops = {
-	.prepare	= ra_ppe_v2_flow_prepare,
-	.remove		= ra_ppe_v2_flow_remove,
-	.check		= ra_ppe_v2_offload_check,
+const struct ralink_ppe_offload_ops ralink_ppe_v2_offload_ops = {
+	.prepare	= ralink_ppe_v2_flow_prepare,
+	.remove		= ralink_ppe_v2_flow_remove,
+	.check		= ralink_ppe_v2_offload_check,
 };

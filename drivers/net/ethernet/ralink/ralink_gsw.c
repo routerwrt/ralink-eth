@@ -29,7 +29,7 @@
 
 #include "ralink_gsw.h"
 #include "ralink_fe.h"
-#include "ra_acl_v2.h"
+#include "ralink_acl_v2.h"
 
 void ralink_gsw_rmw(struct ralink_gsw *gsw, u32 reg, u32 mask, u32 set)
 {
@@ -835,9 +835,9 @@ static void ralink_gsw_port_tx_init(struct ralink_port *port)
 		break;
 	}
 
-	port->tx_profiles[RA_TX_STANDALONE] = profiles[standalone];
-	port->tx_profiles[RA_TX_BRIDGED] = profiles[bridged];
-	port->tx_profile = RA_TX_STANDALONE;
+	port->tx_profiles[RALINK_TX_STANDALONE] = profiles[standalone];
+	port->tx_profiles[RALINK_TX_BRIDGED] = profiles[bridged];
+	port->tx_profile = RALINK_TX_STANDALONE;
 }
 
 /* Rates are bytes/sec; hardware uses MAN * 10^EXP kbps. */
@@ -907,7 +907,7 @@ static int ralink_gsw_add_port(struct ralink_fe_priv *priv,
 		snprintf(ndev->name, IFNAMSIZ, "lan%u", id);
 
 	if (ralink_gsw_rate_supported(gsw, id) ||
-	    ra_acl_v2_supported(gsw, id)) {
+	    ralink_acl_v2_supported(gsw, id)) {
 		ndev->hw_features |= NETIF_F_HW_TC;
 		ndev->features |= NETIF_F_HW_TC;
 	}
@@ -1084,7 +1084,7 @@ int ralink_gsw_init(struct ralink_fe_priv *priv)
 	if (ret)
 		return ret;
 
-	ret = ra_acl_v2_init(gsw);
+	ret = ralink_acl_v2_init(gsw);
 	if (ret)
 		return ret;
 

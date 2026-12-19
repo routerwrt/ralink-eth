@@ -1030,7 +1030,7 @@ static int ralink_gsw_bridge_join(struct ralink_gsw_switchdev *swdev,
 	ralink_gsw_port_stp_state_set(gsw, port->id, p->stp_state);
 	ralink_gsw_update_port_matrices(swdev);
 
-	WRITE_ONCE(port->tx_profile, RA_TX_BRIDGED);
+	WRITE_ONCE(port->tx_profile, RALINK_TX_BRIDGED);
 	ralink_fe_port_set_queues(port, true);
 
 	return 0;
@@ -1060,7 +1060,7 @@ static void ralink_gsw_bridge_leave(struct ralink_gsw_switchdev *swdev,
 	ralink_gsw_port_vlan_flush(swdev, port->id);
 	memset(p, 0, sizeof(*p));
 
-	WRITE_ONCE(port->tx_profile, RA_TX_STANDALONE);
+	WRITE_ONCE(port->tx_profile, RALINK_TX_STANDALONE);
 	ralink_fe_port_set_queues(port, false);
 
 	if (swdev->table_failed)

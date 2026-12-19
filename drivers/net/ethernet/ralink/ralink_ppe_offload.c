@@ -12,40 +12,40 @@
 #include <net/flow_offload.h>
 #include <net/pkt_cls.h>
 
-#include "ra_ppe.h"
-#include "ra_ppe_offload.h"
+#include "ralink_ppe.h"
+#include "ralink_ppe_offload.h"
 
-static const struct rhashtable_params ra_flow_ht_params = {
-	.head_offset = offsetof(struct ra_flow_entry, cookie_node),
-	.key_offset = offsetof(struct ra_flow_entry, cookie),
-	.key_len = sizeof_field(struct ra_flow_entry, cookie),
+static const struct rhashtable_params ralink_flow_ht_params = {
+	.head_offset = offsetof(struct ralink_flow_entry, cookie_node),
+	.key_offset = offsetof(struct ralink_flow_entry, cookie),
+	.key_len = sizeof_field(struct ralink_flow_entry, cookie),
 	.automatic_shrinking = true,
 };
 
-static const struct rhashtable_params ra_flow_tuple_ht_params = {
-	.head_offset = offsetof(struct ra_flow_entry, tuple_node),
-	.key_offset = offsetof(struct ra_flow_entry, key),
-	.key_len = sizeof_field(struct ra_flow_entry, key),
+static const struct rhashtable_params ralink_flow_tuple_ht_params = {
+	.head_offset = offsetof(struct ralink_flow_entry, tuple_node),
+	.key_offset = offsetof(struct ralink_flow_entry, key),
+	.key_len = sizeof_field(struct ralink_flow_entry, key),
 	.automatic_shrinking = true,
 };
 
-struct ra_flow_entry *
-ra_ppe_flow_lookup_cookie(struct ra_ppe *ppe, unsigned long cookie)
+struct ralink_flow_entry *
+ralink_ppe_flow_lookup_cookie(struct ralink_ppe *ppe, unsigned long cookie)
 {
 	return rhashtable_lookup_fast(&ppe->flow_table, &cookie,
-				      ra_flow_ht_params);
+				      ralink_flow_ht_params);
 }
 
-struct ra_flow_entry *
-ra_ppe_flow_lookup_tuple(struct ra_ppe *ppe,
-			 const struct ra_flow_key *key)
+struct ralink_flow_entry *
+ralink_ppe_flow_lookup_tuple(struct ralink_ppe *ppe,
+			 const struct ralink_flow_key *key)
 {
 	return rhashtable_lookup_fast(&ppe->flow_tuple_table, key,
-				      ra_flow_tuple_ht_params);
+				      ralink_flow_tuple_ht_params);
 }
 
 static void
-ra_flow_init_nat_defaults(struct ra_flow_data *data)
+ralink_flow_init_nat_defaults(struct ralink_flow_data *data)
 {
 	data->new_src_addr = data->src_addr;
 	data->new_dst_addr = data->dst_addr;
@@ -55,8 +55,8 @@ ra_flow_init_nat_defaults(struct ra_flow_data *data)
 }
 
 static int
-ra_flow_mangle_eth(const struct flow_action_entry *act,
-		   struct ra_flow_data *data)
+ralink_flow_mangle_eth(const struct flow_action_entry *act,
+		   struct ralink_flow_data *data)
 {
 	const u8 *val = (const u8 *)&act->mangle.val;
 
@@ -105,8 +105,8 @@ ra_flow_mangle_eth(const struct flow_action_entry *act,
 }
 
 static int
-ra_flow_mangle_ipv4(const struct flow_action_entry *act,
-		    struct ra_flow_data *data)
+ralink_flow_mangle_ipv4(const struct flow_action_entry *act,
+		    struct ralink_flow_data *data)
 {
 	if (data->n_proto != htons(ETH_P_IP))
 		return -EOPNOTSUPP;
@@ -135,8 +135,8 @@ ra_flow_mangle_ipv4(const struct flow_action_entry *act,
 }
 
 static int
-ra_flow_mangle_ports(const struct flow_action_entry *act,
-		     struct ra_flow_data *data)
+ralink_flow_mangle_ports(const struct flow_action_entry *act,
+		     struct ralink_flow_data *data)
 {
 	u32 val;
 
@@ -159,8 +159,8 @@ ra_flow_mangle_ports(const struct flow_action_entry *act,
 }
 
 static int
-ra_flow_parse_match(struct flow_cls_offload *f,
-		    struct ra_flow_data *data)
+ralink_flow_parse_match(struct flow_cls_offload *f,
+		    struct ralink_flow_data *data)
 {
 	struct flow_rule *rule = flow_cls_offload_flow_rule(f);
 	struct flow_match_control control;
@@ -326,8 +326,8 @@ ra_flow_parse_match(struct flow_cls_offload *f,
 }
 
 static int
-ra_flow_validate_csum(const struct flow_action_entry *act,
-		      const struct ra_flow_data *data)
+ralink_flow_validate_csum(const struct flow_action_entry *act,
+		      const struct ralink_flow_data *data)
 {
 	u32 supported = 0;
 
@@ -346,8 +346,8 @@ ra_flow_validate_csum(const struct flow_action_entry *act,
 }
 
 static int
-ra_flow_parse_actions(struct flow_cls_offload *f,
-		      struct ra_flow_data *data)
+ralink_flow_parse_actions(struct flow_cls_offload *f,
+		      struct ralink_flow_data *data)
 {
 	struct flow_rule *rule = flow_cls_offload_flow_rule(f);
 	struct flow_action_entry *act;
@@ -376,7 +376,7 @@ ra_flow_parse_actions(struct flow_cls_offload *f,
 			    FLOW_ACT_MANGLE_HDR_TYPE_ETH)
 				break;
 
-			err = ra_flow_mangle_eth(act, data);
+			err = ralink_flow_mangle_eth(act, data);
 			if (err)
 				return err;
 			break;
@@ -398,7 +398,7 @@ ra_flow_parse_actions(struct flow_cls_offload *f,
 				return -EOPNOTSUPP;
 			}
 
-			err = ra_flow_validate_csum(act, data);
+			err = ralink_flow_validate_csum(act, data);
 			if (err)
 				return err;
 
@@ -470,7 +470,7 @@ ra_flow_parse_actions(struct flow_cls_offload *f,
 			break;
 
 		case FLOW_ACT_MANGLE_HDR_TYPE_IP4:
-			err = ra_flow_mangle_ipv4(act, data);
+			err = ralink_flow_mangle_ipv4(act, data);
 			if (err)
 				return err;
 			break;
@@ -489,7 +489,7 @@ ra_flow_parse_actions(struct flow_cls_offload *f,
 			if (data->l4proto != IPPROTO_TCP)
 				return -EOPNOTSUPP;
 
-			err = ra_flow_mangle_ports(act, data);
+			err = ralink_flow_mangle_ports(act, data);
 			if (err)
 				return err;
 			break;
@@ -498,7 +498,7 @@ ra_flow_parse_actions(struct flow_cls_offload *f,
 			if (data->l4proto != IPPROTO_UDP)
 				return -EOPNOTSUPP;
 
-			err = ra_flow_mangle_ports(act, data);
+			err = ralink_flow_mangle_ports(act, data);
 			if (err)
 				return err;
 			break;
@@ -512,8 +512,8 @@ ra_flow_parse_actions(struct flow_cls_offload *f,
 }
 
 static void
-ra_flow_key_from_data(struct ra_flow_key *key,
-		      const struct ra_flow_data *data)
+ralink_flow_key_from_data(struct ralink_flow_key *key,
+		      const struct ralink_flow_data *data)
 {
 	memset(key, 0, sizeof(*key));
 
@@ -527,7 +527,7 @@ ra_flow_key_from_data(struct ra_flow_key *key,
 }
 
 static int
-ra_ppe_flow_insert(struct ra_ppe *ppe, struct ra_flow_entry *entry)
+ralink_ppe_flow_insert(struct ralink_ppe *ppe, struct ralink_flow_entry *entry)
 {
 	int err;
 
@@ -535,7 +535,7 @@ ra_ppe_flow_insert(struct ra_ppe *ppe, struct ra_flow_entry *entry)
 
 	err = rhashtable_insert_fast(&ppe->flow_table,
 				     &entry->cookie_node,
-				     ra_flow_ht_params);
+				     ralink_flow_ht_params);
 	if (err)
 		return err;
 
@@ -546,7 +546,7 @@ ra_ppe_flow_insert(struct ra_ppe *ppe, struct ra_flow_entry *entry)
 	 */
 	err = rhashtable_lookup_insert_fast(&ppe->flow_tuple_table,
 				     &entry->tuple_node,
-				     ra_flow_tuple_ht_params);
+				     ralink_flow_tuple_ht_params);
 	if (err)
 		goto remove_cookie;
 
@@ -555,31 +555,31 @@ ra_ppe_flow_insert(struct ra_ppe *ppe, struct ra_flow_entry *entry)
 remove_cookie:
 	rhashtable_remove_fast(&ppe->flow_table,
 			       &entry->cookie_node,
-			       ra_flow_ht_params);
+			       ralink_flow_ht_params);
 
 	return err;
 }
 
 static void
-ra_ppe_flow_unlink(struct ra_ppe *ppe, struct ra_flow_entry *entry)
+ralink_ppe_flow_unlink(struct ralink_ppe *ppe, struct ralink_flow_entry *entry)
 {
 	lockdep_assert_held(&ppe->flow_lock);
 
 	rhashtable_remove_fast(&ppe->flow_tuple_table,
 			       &entry->tuple_node,
-			       ra_flow_tuple_ht_params);
+			       ralink_flow_tuple_ht_params);
 
 	rhashtable_remove_fast(&ppe->flow_table,
 			       &entry->cookie_node,
-			       ra_flow_ht_params);
+			       ralink_flow_ht_params);
 }
 
 static int
-ra_ppe_flow_replace(struct ra_ppe *ppe, struct flow_cls_offload *f)
+ralink_ppe_flow_replace(struct ralink_ppe *ppe, struct flow_cls_offload *f)
 {
-	const struct ra_ppe_offload_ops *ops = ppe->ops->offload;
-	struct ra_flow_entry *entry;
-	struct ra_flow_data data = {};
+	const struct ralink_ppe_offload_ops *ops = ppe->ops->offload;
+	struct ralink_flow_entry *entry;
+	struct ralink_flow_data data = {};
 	int err;
 
 	lockdep_assert_held(&ppe->flow_lock);
@@ -590,16 +590,16 @@ ra_ppe_flow_replace(struct ra_ppe *ppe, struct flow_cls_offload *f)
 		return -EOPNOTSUPP;
 	}
 
-	if (ra_ppe_flow_lookup_cookie(ppe, f->cookie))
+	if (ralink_ppe_flow_lookup_cookie(ppe, f->cookie))
 		return -EEXIST;
 
-	err = ra_flow_parse_match(f, &data);
+	err = ralink_flow_parse_match(f, &data);
 	if (err)
 		return err;
 
-	ra_flow_init_nat_defaults(&data);
+	ralink_flow_init_nat_defaults(&data);
 
-	err = ra_flow_parse_actions(f, &data);
+	err = ralink_flow_parse_actions(f, &data);
 	if (err)
 		return err;
 
@@ -615,24 +615,36 @@ ra_ppe_flow_replace(struct ra_ppe *ppe, struct flow_cls_offload *f)
 		return err;
 
 	entry->cookie = f->cookie;
-	ra_flow_key_from_data(&entry->key, &data);
+	ralink_flow_key_from_data(&entry->key, &data);
 
-	err = ra_ppe_flow_insert(ppe, entry);
+	err = ralink_ppe_flow_insert(ppe, entry);
 	if (err)
 		kfree(entry);
 
 	return err;
 }
 
-static int
-ra_ppe_flow_destroy(struct ra_ppe *ppe, struct flow_cls_offload *f)
+static void ralink_ppe_flow_free_rcu(struct rcu_head *rcu)
 {
-	const struct ra_ppe_offload_ops *ops = ppe->ops->offload;
-	struct ra_flow_entry *entry;
+	struct ralink_flow_entry *entry;
+
+	entry = container_of(rcu, struct ralink_flow_entry, rcu);
+
+	if (entry->out_dev)
+		dev_put(entry->out_dev);
+
+	kfree(entry);
+}
+
+static int
+ralink_ppe_flow_destroy(struct ralink_ppe *ppe, struct flow_cls_offload *f)
+{
+	const struct ralink_ppe_offload_ops *ops = ppe->ops->offload;
+	struct ralink_flow_entry *entry;
 
 	lockdep_assert_held(&ppe->flow_lock);
 
-	entry = ra_ppe_flow_lookup_cookie(ppe, f->cookie);
+	entry = ralink_ppe_flow_lookup_cookie(ppe, f->cookie);
 	if (!entry)
 		return 0;
 
@@ -643,21 +655,21 @@ ra_ppe_flow_destroy(struct ra_ppe *ppe, struct flow_cls_offload *f)
 	if (ops->remove)
 		ops->remove(ppe, entry);
 
-	ra_ppe_flow_unlink(ppe, entry);
-	kfree_rcu(entry, rcu);
+	ralink_ppe_flow_unlink(ppe, entry);
+	call_rcu(&entry->rcu, ralink_ppe_flow_free_rcu);
 
 	return 0;
 }
 
 static int
-ra_ppe_flow_stats(struct ra_ppe *ppe, struct flow_cls_offload *f)
+ralink_ppe_flow_stats(struct ralink_ppe *ppe, struct flow_cls_offload *f)
 {
-	struct ra_flow_entry *entry;
+	struct ralink_flow_entry *entry;
 	unsigned long lastused;
 
 	lockdep_assert_held(&ppe->flow_lock);
 
-	entry = ra_ppe_flow_lookup_cookie(ppe, f->cookie);
+	entry = ralink_ppe_flow_lookup_cookie(ppe, f->cookie);
 	if (!entry)
 		return -ENOENT;
 
@@ -670,7 +682,7 @@ ra_ppe_flow_stats(struct ra_ppe *ppe, struct flow_cls_offload *f)
 }
 
 static int
-ra_ppe_setup_tc_cls_flower(struct ra_ppe *ppe,
+ralink_ppe_setup_tc_cls_flower(struct ralink_ppe *ppe,
 			   struct flow_cls_offload *f)
 {
 	int err;
@@ -679,13 +691,13 @@ ra_ppe_setup_tc_cls_flower(struct ra_ppe *ppe,
 
 	switch (f->command) {
 	case FLOW_CLS_REPLACE:
-		err = ra_ppe_flow_replace(ppe, f);
+		err = ralink_ppe_flow_replace(ppe, f);
 		break;
 	case FLOW_CLS_DESTROY:
-		err = ra_ppe_flow_destroy(ppe, f);
+		err = ralink_ppe_flow_destroy(ppe, f);
 		break;
 	case FLOW_CLS_STATS:
-		err = ra_ppe_flow_stats(ppe, f);
+		err = ralink_ppe_flow_stats(ppe, f);
 		break;
 	default:
 		err = -EOPNOTSUPP;
@@ -698,21 +710,21 @@ ra_ppe_setup_tc_cls_flower(struct ra_ppe *ppe,
 }
 
 static int
-ra_ppe_setup_tc_block_cb(enum tc_setup_type type, void *type_data,
+ralink_ppe_setup_tc_block_cb(enum tc_setup_type type, void *type_data,
 			 void *cb_priv)
 {
-	struct ra_ppe *ppe = cb_priv;
+	struct ralink_ppe *ppe = cb_priv;
 
 	if (type != TC_SETUP_CLSFLOWER)
 		return -EOPNOTSUPP;
 
-	return ra_ppe_setup_tc_cls_flower(ppe, type_data);
+	return ralink_ppe_setup_tc_cls_flower(ppe, type_data);
 }
 
-int ra_ppe_setup_tc_block(struct ra_ppe *ppe, struct flow_block_offload *f)
+int ralink_ppe_setup_tc_block(struct ralink_ppe *ppe, struct flow_block_offload *f)
 {
 	struct flow_block_cb *block_cb;
-	flow_setup_cb_t *cb = ra_ppe_setup_tc_block_cb;
+	flow_setup_cb_t *cb = ralink_ppe_setup_tc_block_cb;
 
 	if (!ppe || !ppe->ops || !ppe->ops->offload)
 		return -EOPNOTSUPP;
@@ -757,19 +769,19 @@ int ra_ppe_setup_tc_block(struct ra_ppe *ppe, struct flow_block_offload *f)
 	}
 }
 
-int ra_ppe_offload_init(struct ra_ppe *ppe)
+int ralink_ppe_offload_init(struct ralink_ppe *ppe)
 {
 	int err;
 
 	INIT_LIST_HEAD(&ppe->flow_block_cb_list);
 	mutex_init(&ppe->flow_lock);
 
-	err = rhashtable_init(&ppe->flow_table, &ra_flow_ht_params);
+	err = rhashtable_init(&ppe->flow_table, &ralink_flow_ht_params);
 	if (err)
 		return err;
 
 	err = rhashtable_init(&ppe->flow_tuple_table,
-			      &ra_flow_tuple_ht_params);
+			      &ralink_flow_tuple_ht_params);
 	if (err) {
 		rhashtable_destroy(&ppe->flow_table);
 		return err;
@@ -778,10 +790,10 @@ int ra_ppe_offload_init(struct ra_ppe *ppe)
 	return 0;
 }
 
-void ra_ppe_offload_reset(struct ra_ppe *ppe)
+void ralink_ppe_offload_reset(struct ralink_ppe *ppe)
 {
 	struct rhashtable_iter iter;
-	struct ra_flow_entry *entry;
+	struct ralink_flow_entry *entry;
 	unsigned long flags;
 
 	mutex_lock(&ppe->flow_lock);
@@ -812,10 +824,10 @@ void ra_ppe_offload_reset(struct ra_ppe *ppe)
 	mutex_unlock(&ppe->flow_lock);
 }
 
-static void ra_ppe_flow_flush(struct ra_ppe *ppe)
+static void ralink_ppe_flow_flush(struct ralink_ppe *ppe)
 {
 	struct rhashtable_iter iter;
-	struct ra_flow_entry *entry;
+	struct ralink_flow_entry *entry;
 
 	mutex_lock(&ppe->flow_lock);
 
@@ -836,8 +848,8 @@ static void ra_ppe_flow_flush(struct ra_ppe *ppe)
 
 		entry->dead = true;
 
-		ra_ppe_flow_unlink(ppe, entry);
-		kfree_rcu(entry, rcu);
+		ralink_ppe_flow_unlink(ppe, entry);
+		call_rcu(&entry->rcu, ralink_ppe_flow_free_rcu);
 	}
 
 	rhashtable_walk_stop(&iter);
@@ -846,9 +858,9 @@ static void ra_ppe_flow_flush(struct ra_ppe *ppe)
 	mutex_unlock(&ppe->flow_lock);
 }
 
-void ra_ppe_offload_deinit(struct ra_ppe *ppe)
+void ralink_ppe_offload_deinit(struct ralink_ppe *ppe)
 {
-	ra_ppe_flow_flush(ppe);
+	ralink_ppe_flow_flush(ppe);
 
 	synchronize_rcu();
 

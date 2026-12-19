@@ -34,6 +34,27 @@
 #define RALINK_ESW_PFC0				0x0010
 #define RALINK_ESW_PFC2				0x0018
 
+#define RALINK_ESW_FC_RLS_TH			GENMASK(31, 24)
+#define RALINK_ESW_FC_SET_TH			GENMASK(23, 16)
+#define RALINK_ESW_DROP_RLS_TH			GENMASK(15, 8)
+#define RALINK_ESW_DROP_SET_TH			GENMASK(7, 0)
+
+#define RALINK_ESW_PORT_TH			GENMASK(7, 0)
+
+#define RALINK_ESW_MTCC_LMT			GENMASK(27, 24)
+#define RALINK_ESW_TURN_OFF_FC			GENMASK(23, 16)
+#define RALINK_ESW_WRR_VO			GENMASK(15, 12)
+#define RALINK_ESW_WRR_CL			GENMASK(11, 8)
+#define RALINK_ESW_WRR_BE			GENMASK(7, 4)
+#define RALINK_ESW_WRR_BK			GENMASK(3, 0)
+
+#define RALINK_ESW_MIN_VO			GENMASK(31, 24)
+#define RALINK_ESW_MIN_CL			GENMASK(23, 16)
+#define RALINK_ESW_MIN_BE			GENMASK(15, 8)
+#define RALINK_ESW_MIN_BK			GENMASK(7, 0)
+
+
+
 #define RALINK_ESW_PCR0				0x00c0
 #define   RALINK_ESW_PCR0_PHY_ADDR		GENMASK(4, 0)
 #define   RALINK_ESW_PCR0_PHY_REG		GENMASK(12, 8)
@@ -74,7 +95,7 @@
 
 #define RALINK_ESW_POC0				0x0090
 #define   RALINK_ESW_POC0_DIS_PORT_SHIFT	23
-#define   RALINK_ESW_POC0_DIS_PORT_MASK	GENMASK(29, 23)
+#define   RALINK_ESW_POC0_DIS_PORT_MASK		GENMASK(29, 23)
 
 #define RALINK_ESW_PFC1				0x0014
 #define   RALINK_ESW_PFC1_CPU_USE_Q1_EN		BIT(31)
@@ -175,16 +196,16 @@
 #define RALINK_ESW_POC2_UNTAG_EN_BIT(port)	BIT(port)
 
 #define RALINK_ESW_P0PC				0x00e8
-#define RALINK_ESW_P01_ING_CTRL         0x0120
-#define RALINK_ESW_P0_ING_THRES         0x012c
-#define RALINK_ESW_P01_EG_CTRL          0x0140
-#define RALINK_ESW_RL_TOKEN             GENMASK(9, 0)
-#define RALINK_ESW_RL_TICK              GENMASK(11, 10)
-#define RALINK_ESW_INGRESS_FLOW_CTRL    BIT(12)
-#define RALINK_ESW_INGRESS_MGMT_BYPASS  BIT(13)
-#define RALINK_ESW_INGRESS_CTRL         BIT(14)
-#define RALINK_ESW_EGRESS_CTRL          BIT(12)
-#define RALINK_ESW_INGRESS_FC_ON_THRES  GENMASK(15, 0)
+#define RALINK_ESW_P01_ING_CTRL			0x0120
+#define RALINK_ESW_P0_ING_THRES			0x012c
+#define RALINK_ESW_P01_EG_CTRL			0x0140
+#define RALINK_ESW_RL_TOKEN			GENMASK(9, 0)
+#define RALINK_ESW_RL_TICK			GENMASK(11, 10)
+#define RALINK_ESW_INGRESS_FLOW_CTRL		BIT(12)
+#define RALINK_ESW_INGRESS_MGMT_BYPASS		BIT(13)
+#define RALINK_ESW_INGRESS_CTRL			BIT(14)
+#define RALINK_ESW_EGRESS_CTRL			BIT(12)
+#define RALINK_ESW_INGRESS_FC_ON_THRES		GENMASK(15, 0)
 
 #define RALINK_ESW_P0TPC			0x0150
 #define RALINK_ESW_PCRI				0x014c
@@ -259,19 +280,18 @@ static inline u32 ralink_esw_tbl_mask(u16 idx, u16 per_reg, u16 width)
 	return GENMASK(width - 1, 0) << shift;
 }
 
-
 /*
  * Each populated physical port permanently owns its matching VLAN slot.
  * Other ESW slots are available to bridge domains. CDM steering VIDs
  * are fixed independently of the ESW VLAN table.
  */
-#define RALINK_ESW_CPU_PORT          6
-#define RALINK_ESW_TPID_PORT_MASK    0x0007
+#define RALINK_ESW_CPU_PORT			6
+#define RALINK_ESW_TPID_PORT_MASK		0x0007
 
-#define RALINK_ESW_PRIVATE_VID_MIN   4080
-#define RALINK_ESW_PORT_VID_BASE     4094
-#define RALINK_ESW_PORT_VID(p)       (4094 - (p))
-#define RALINK_ESW_BRIDGE_VID(b)     (4088 - (b))
+#define RALINK_ESW_PRIVATE_VID_MIN		4080
+#define RALINK_ESW_PORT_VID_BASE		4094
+#define RALINK_ESW_PORT_VID(p)			(4094 - (p))
+#define RALINK_ESW_BRIDGE_VID(b)		(4088 - (b))
 
 struct ralink_esw_switchdev;
 struct ralink_fe_priv;
@@ -329,14 +349,14 @@ static inline int ralink_esw_switchdev_init(struct ralink_fe_priv *priv)
 #if IS_ENABLED(CONFIG_RALINK_FE_ESW)
 int ralink_esw_init(struct ralink_fe_priv *priv);
 int ralink_esw_set_rate(struct ralink_port *port, bool ingress,
-                        u64 rate, u32 burst);
+			u64 rate, u32 burst);
 struct ralink_port *ralink_esw_rx_port(struct ralink_fe_priv *priv,
-				      struct sk_buff *skb);
+					struct sk_buff *skb);
 int ralink_esw_tx_prepare(struct ralink_port *port, struct sk_buff **pskb,
 			  u32 *info4);
 #else
 static inline int ralink_esw_set_rate(struct ralink_port *port, bool ingress,
-                                      u64 rate, u32 burst)
+					u64 rate, u32 burst)
 {
 	return -EOPNOTSUPP;
 }
@@ -345,7 +365,7 @@ static inline int ralink_esw_init(struct ralink_fe_priv *priv)
 	return -EOPNOTSUPP;
 }
 static inline int ralink_esw_tx_prepare(struct ralink_port *port,
-				       struct sk_buff **pskb, u32 *info4)
+					struct sk_buff **pskb, u32 *info4)
 {
 	return -EOPNOTSUPP;
 }

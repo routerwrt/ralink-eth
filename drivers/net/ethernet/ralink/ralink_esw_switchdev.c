@@ -23,7 +23,7 @@
 #include "ralink_fe.h"
 #include "ralink_esw.h"
 #if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
-#include "ra_acl_v1.h"
+#include "ralink_acl_v1.h"
 #endif
 
 struct ralink_esw_bridge_port {
@@ -569,23 +569,36 @@ static void ralink_esw_fdb_notify_all(struct ralink_esw_switchdev *swdev)
 	}
 }
 
-/* Only the VLAN-unaware hardware domain is supported initially. */
 int ralink_esw_acl_bridge_vid(struct ralink_fe_priv *priv,
-                              struct net_device *bridge, u16 *vid)
+			     struct net_device *bridge, u16 *vid)
 {
 	struct ralink_esw_switchdev *swdev = priv->esw->swdev;
-	int i;
+	int i, err;
 
 	if (!swdev || swdev->table_failed)
 		return -EOPNOTSUPP;
+
 	for (i = 0; i < RALINK_ESW_NUM_VLANS; i++) {
 		struct ralink_esw_domain *d = &swdev->domains[i];
 
-		if (d->bridge == bridge && !d->filtering && d->members) {
+		if (d->bridge != bridge || !d->members)
+			continue;
+
+		if (!d->filtering) {
 			*vid = d->vid;
 			return 0;
 		}
+
+		rcu_read_lock();
+		err = br_vlan_get_pvid_rcu(bridge, vid);
+		rcu_read_unlock();
+
+		if (err)
+			return err;
+
+		return *vid ? 0 : -EOPNOTSUPP;
 	}
+
 	return -EOPNOTSUPP;
 }
 
@@ -593,8 +606,8 @@ static void ralink_esw_acl_refresh(struct ralink_esw_switchdev *swdev)
 {
 #if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
 	struct ralink_fe_priv *priv = swdev->fe;
-	struct ra_acl_v1_state *acl = priv->acl_v1;
-	struct ra_acl_v1_node *node;
+	struct ralink_acl_v1_state *acl = priv->acl_v1;
+	struct ralink_acl_v1_node *node;
 	bool changed = false;
 
 	if (!acl)
@@ -614,14 +627,14 @@ static void ralink_esw_acl_refresh(struct ralink_esw_switchdev *swdev)
 		if (suspended)
 			continue;
 		flags = le16_to_cpu(node->entries[0].payload.l2_other.flags_vid);
-		next = (flags & ~RA_ACL_L2_VID) | FIELD_PREP(RA_ACL_L2_VID, vid);
+		next = (flags & ~RALINK_ACL_L2_VID) | FIELD_PREP(RALINK_ACL_L2_VID, vid);
 		if (flags != next) {
 			node->entries[0].payload.l2_other.flags_vid = cpu_to_le16(next);
 			changed = true;
 		}
 	}
 	if (changed)
-		ra_acl_v1_rebuild(priv);
+		ralink_acl_v1_rebuild(priv);
 	mutex_unlock(&acl->lock);
 #endif
 }
@@ -907,6 +920,8 @@ static int ralink_esw_bridge_join(struct ralink_esw_switchdev *swdev,
 	if (p->bridge)
 		return 0;
 
+	WRITE_ONCE(port->offload_fwd_mark, false);
+
 	switchdev_deferred_process();
 	if (swdev->table_failed)
 		return -EIO;
@@ -954,11 +969,13 @@ static int ralink_esw_bridge_join(struct ralink_esw_switchdev *swdev,
 		memset(p, 0, sizeof(*p));
 		return -EIO;
 	}
-	ralink_fe_port_set_tx_profile(port, RA_TX_BRIDGED);
+	ralink_fe_port_set_tx_profile(port, RALINK_TX_BRIDGED);
 	ralink_esw_rmw(esw, RALINK_ESW_SGC2,
 	       RALINK_ESW_SGC2_LAN_PMAP_BIT(port->id),
 	       RALINK_ESW_SGC2_LAN_PMAP_BIT(port->id));
 	ralink_fe_port_set_queues(port, true);
+
+	WRITE_ONCE(port->offload_fwd_mark, true);
 
 	return 0;
 }
@@ -978,6 +995,8 @@ static void ralink_esw_bridge_leave(struct ralink_esw_switchdev *swdev,
 
 	swdev->generation[port->id]++;
 	p->offloaded = false;
+	WRITE_ONCE(port->offload_fwd_mark, false);
+
 	for (i = 0; i < RALINK_ESW_CPU_PORT; i++)
 		if (i != port->id && swdev->ports[i].bridge == bridge)
 			last = false;
@@ -998,7 +1017,7 @@ static void ralink_esw_bridge_leave(struct ralink_esw_switchdev *swdev,
 					&swdev->blocking_nb);
 	swdev->replaying = false;
 	memset(p, 0, sizeof(*p));
-	ralink_fe_port_set_tx_profile(port, RA_TX_STANDALONE);
+	ralink_fe_port_set_tx_profile(port, RALINK_TX_STANDALONE);
 	ralink_esw_rmw(esw, RALINK_ESW_SGC2,
 	       RALINK_ESW_SGC2_LAN_PMAP_BIT(port->id), 0);
 	ralink_fe_port_set_queues(port, false);
@@ -1045,8 +1064,8 @@ static int ralink_esw_netdevice_event(struct notifier_block *nb,
 #if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
 	if (event == NETDEV_PRECHANGEUPPER && info->linking &&
 	    swdev->fe->acl_v1) {
-		struct ra_acl_v1_state *acl = swdev->fe->acl_v1;
-		struct ra_acl_v1_node *rule;
+		struct ralink_acl_v1_state *acl = swdev->fe->acl_v1;
+		struct ralink_acl_v1_node *rule;
 
 		mutex_lock(&acl->lock);
 		list_for_each_entry(rule, &acl->rules, list) {
@@ -1214,6 +1233,8 @@ static int ralink_esw_switchdev_event(struct notifier_block *nb,
 		if (i == RALINK_ESW_CPU_PORT)
 			return NOTIFY_DONE;
 
+		info->handled = true;
+
 		if ((attr->id == SWITCHDEV_ATTR_ID_BRIDGE_VLAN_PROTOCOL &&
 		     attr->u.vlan_protocol != ETH_P_8021Q) ||
 		    (attr->id == SWITCHDEV_ATTR_ID_BRIDGE_VLAN_FILTERING &&
@@ -1256,10 +1277,7 @@ static int ralink_esw_switchdev_event(struct notifier_block *nb,
 				p->filtering = attr->u.vlan_filtering;
 			else
 				p->proto = attr->u.vlan_protocol;
-			info->handled = true;
 		}
-		if (!info->handled)
-			return NOTIFY_DONE;
 
 		ralink_esw_bridge_update(swdev, true);
 		return NOTIFY_OK;
@@ -1279,6 +1297,7 @@ static int ralink_esw_switchdev_event(struct notifier_block *nb,
 		ralink_esw_bridge_update(swdev, true);
 		break;
 	case SWITCHDEV_ATTR_ID_PORT_PRE_BRIDGE_FLAGS:
+		info->handled = true;
 		if (attr->u.brport_flags.mask & ~BR_LEARNING) {
 			NL_SET_ERR_MSG_MOD(info->info.extack,
 					   "Only ESW bridge learning flag is supported");
@@ -1442,7 +1461,7 @@ int ralink_esw_switchdev_init(struct ralink_fe_priv *priv)
 	if (err)
 		return err;
 
-	dev_info(priv->dev, "ESW switchdev bridge/VLAN/FDB offload registered\n");
+	dev_info(priv->dev, "ESW switchdev offload registered\n");
 	return 0;
 
 err_blocking:

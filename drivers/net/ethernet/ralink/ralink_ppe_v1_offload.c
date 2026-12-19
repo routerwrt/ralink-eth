@@ -2,6 +2,7 @@
 
 #include <linux/bitfield.h>
 #include <linux/dma-mapping.h>
+#include <linux/dsa/8021q.h>
 #include <linux/if_bridge.h>
 #include <linux/if_ether.h>
 #include <linux/if_vlan.h>
@@ -14,64 +15,64 @@
 
 #include "ralink_fe.h"
 #include "ralink_esw.h"
-#include "ra_ppe.h"
-#include "ra_ppe_offload.h"
-#include "ra_ppe_v1_foe.h"
-#include "ra_ppe_v1_regs.h"
+#include "ralink_ppe.h"
+#include "ralink_ppe_offload.h"
+#include "ralink_ppe_v1_foe.h"
+#include "ralink_ppe_v1_regs.h"
 
 /*
  * PPEv1-private flow state.
  *
- * struct ra_flow_entry must remain first: the generic offload layer
+ * struct ralink_flow_entry must remain first: the generic offload layer
  * owns rhashtable and RCU lifetime through that pointer.
  */
-struct ra_ppe_v1_flow_entry {
-	struct ra_flow_entry flow;
+struct ralink_ppe_v1_flow_entry {
+	struct ralink_flow_entry flow;
 
 	/*
 	 * Immutable PPEv1 BIND template after publication to the software
 	 * flow tables. RX copies it and supplies the exact tuple learned by
 	 * hardware before committing the FOE entry.
 	 */
-	struct ra_ppe_v1_foe_entry bind;
+	struct ralink_ppe_v1_foe_entry bind;
 };
 
-struct ra_ppe_v1_output {
+struct ralink_ppe_v1_output {
 	u16 vlan1;
 	u16 vlan2;
 
-	enum ra_ppe_v1_action vlan1_action;
-	enum ra_ppe_v1_action vlan2_action;
+	enum ralink_ppe_v1_action vlan1_action;
+	enum ralink_ppe_v1_action vlan2_action;
 
 	bool pppoe;
 	u16 pppoe_id;
-
+	bool to_cpu;
 	u8 dp;
 };
 
-static inline struct ra_ppe_v1_flow_entry *
-ra_ppe_v1_flow_entry(struct ra_flow_entry *flow)
+static inline struct ralink_ppe_v1_flow_entry *
+ralink_ppe_v1_flow_entry(struct ralink_flow_entry *flow)
 {
-	return container_of(flow, struct ra_ppe_v1_flow_entry, flow);
+	return container_of(flow, struct ralink_ppe_v1_flow_entry, flow);
 }
 
-static inline struct ra_ppe_v1_foe_entry *
-ra_ppe_v1_foe_entry(struct ra_ppe *ppe, u32 index)
+static inline struct ralink_ppe_v1_foe_entry *
+ralink_ppe_v1_foe_entry(struct ralink_ppe *ppe, u32 index)
 {
-	return (struct ra_ppe_v1_foe_entry *)ppe->foe_table + index;
+	return (struct ralink_ppe_v1_foe_entry *)ppe->foe_table + index;
 }
 
 static void
-ra_ppe_v1_flow_key_from_foe(struct ra_flow_key *key,
-			    const struct ra_ppe_v1_foe_entry *foe)
+ralink_ppe_v1_flow_key_from_foe(struct ralink_flow_key *key,
+			    const struct ralink_ppe_v1_foe_entry *foe)
 {
-	const struct ra_ppe_v1_foe_ipv4 *ipv4 = &foe->ipv4;
+	const struct ralink_ppe_v1_foe_ipv4 *ipv4 = &foe->ipv4;
 	u32 ib1 = READ_ONCE(foe->info_blk1);
 
 	memset(key, 0, sizeof(*key));
 
 	key->n_proto = htons(ETH_P_IP);
-	key->ip_proto = (ib1 & RA_PPE_V1_IB1_UDP) ?
+	key->ip_proto = (ib1 & RALINK_PPE_V1_IB1_UDP) ?
 			IPPROTO_UDP : IPPROTO_TCP;
 
 	key->src_port = htons(ipv4->sport);
@@ -82,21 +83,21 @@ ra_ppe_v1_flow_key_from_foe(struct ra_flow_key *key,
 }
 
 static bool
-ra_ppe_v1_flow_foe_matches(const struct ra_ppe_v1_foe_entry *foe,
-			   const struct ra_flow_key *key)
+ralink_ppe_v1_flow_foe_matches(const struct ralink_ppe_v1_foe_entry *foe,
+			   const struct ralink_flow_key *key)
 {
-	struct ra_flow_key foe_key;
+	struct ralink_flow_key foe_key;
 
-	ra_ppe_v1_flow_key_from_foe(&foe_key, foe);
+	ralink_ppe_v1_flow_key_from_foe(&foe_key, foe);
 
 	return !memcmp(&foe_key, key, sizeof(foe_key));
 }
 
 static bool
-ra_ppe_v1_flow_foe_is_bound(const struct ra_ppe_v1_foe_entry *foe,
-			    const struct ra_flow_key *key)
+ralink_ppe_v1_flow_foe_is_bound(const struct ralink_ppe_v1_foe_entry *foe,
+			    const struct ralink_flow_key *key)
 {
-	if (ra_ppe_v1_foe_state(foe) != RA_PPE_V1_FOE_STATE_BIND)
+	if (ralink_ppe_v1_foe_state(foe) != RALINK_PPE_V1_FOE_STATE_BIND)
 		return false;
 
 	/*
@@ -106,18 +107,18 @@ ra_ppe_v1_flow_foe_is_bound(const struct ra_ppe_v1_foe_entry *foe,
 	 */
 	dma_rmb();
 
-	if (!ra_ppe_v1_foe_is_ipv4_hnapt(foe))
+	if (!ralink_ppe_v1_foe_is_ipv4_hnapt(foe))
 		return false;
 
-	return ra_ppe_v1_flow_foe_matches(foe, key);
+	return ralink_ppe_v1_flow_foe_matches(foe, key);
 }
 
 static void
-ra_ppe_v1_foe_commit_locked(struct ra_ppe *ppe, u32 index,
-			    const struct ra_ppe_v1_foe_entry *entry)
+ralink_ppe_v1_foe_commit_locked(struct ralink_ppe *ppe, u32 index,
+			    const struct ralink_ppe_v1_foe_entry *entry)
 {
-	struct ra_ppe_v1_foe_entry bind;
-	struct ra_ppe_v1_foe_entry *dst;
+	struct ralink_ppe_v1_foe_entry bind;
+	struct ralink_ppe_v1_foe_entry *dst;
 	u32 ib1, final_ib1;
 	u16 timestamp;
 
@@ -128,21 +129,21 @@ ra_ppe_v1_foe_commit_locked(struct ra_ppe *ppe, u32 index,
 
 	bind = *entry;
 
-	timestamp = ra_ppe_r32(ppe, RA_REG_FOE_TS) & 0xffff;
+	timestamp = ralink_ppe_r32(ppe, RALINK_REG_FOE_TS) & 0xffff;
 
 	/*
 	 * Install the current hardware timestamp and construct the final
 	 * BIND state word.
 	 */
 	ib1 = bind.info_blk1;
-	ib1 &= ~(RA_PPE_V1_IB1_BIND_TIMESTAMP |
-		 RA_PPE_V1_IB1_TTL |
-		 RA_PPE_V1_IB1_STATE);
+	ib1 &= ~(RALINK_PPE_V1_IB1_BIND_TIMESTAMP |
+		 RALINK_PPE_V1_IB1_TTL |
+		 RALINK_PPE_V1_IB1_STATE);
 
-	ib1 |= FIELD_PREP(RA_PPE_V1_IB1_BIND_TIMESTAMP, timestamp);
-	ib1 |= RA_PPE_V1_IB1_TTL;
-	ib1 |= FIELD_PREP(RA_PPE_V1_IB1_STATE,
-			  RA_PPE_V1_FOE_STATE_BIND);
+	ib1 |= FIELD_PREP(RALINK_PPE_V1_IB1_BIND_TIMESTAMP, timestamp);
+	ib1 |= RALINK_PPE_V1_IB1_TTL;
+	ib1 |= FIELD_PREP(RALINK_PPE_V1_IB1_STATE,
+			  RALINK_PPE_V1_FOE_STATE_BIND);
 
 	final_ib1 = ib1;
 
@@ -151,11 +152,11 @@ ra_ppe_v1_foe_commit_locked(struct ra_ppe *ppe, u32 index,
 	 * Publish BIND only after all remaining words are globally visible.
 	 */
 	bind.info_blk1 =
-		(final_ib1 & ~RA_PPE_V1_IB1_STATE) |
-		FIELD_PREP(RA_PPE_V1_IB1_STATE,
-			   RA_PPE_V1_FOE_STATE_INVALID);
+		(final_ib1 & ~RALINK_PPE_V1_IB1_STATE) |
+		FIELD_PREP(RALINK_PPE_V1_IB1_STATE,
+			   RALINK_PPE_V1_FOE_STATE_INVALID);
 
-	dst = ra_ppe_v1_foe_entry(ppe, index);
+	dst = ralink_ppe_v1_foe_entry(ppe, index);
 
 	memcpy(dst, &bind, sizeof(*dst));
 
@@ -165,16 +166,16 @@ ra_ppe_v1_foe_commit_locked(struct ra_ppe *ppe, u32 index,
 }
 
 static void
-ra_ppe_v1_foe_clear_locked(struct ra_ppe *ppe, u32 index)
+ralink_ppe_v1_foe_clear_locked(struct ralink_ppe *ppe, u32 index)
 {
-	struct ra_ppe_v1_foe_entry *foe;
+	struct ralink_ppe_v1_foe_entry *foe;
 
 	lockdep_assert_held(&ppe->lock);
 
 	if (WARN_ON_ONCE(index >= ppe->foe_entries))
 		return;
 
-	foe = ra_ppe_v1_foe_entry(ppe, index);
+	foe = ralink_ppe_v1_foe_entry(ppe, index);
 
 	/*
 	 * Invalidate the entry with a single state-word write. Do not
@@ -185,16 +186,40 @@ ra_ppe_v1_foe_clear_locked(struct ra_ppe *ppe, u32 index)
 }
 
 static int
-ra_ppe_v1_resolve_output(struct ra_ppe *ppe,
+ralink_ppe_v1_resolve_output(struct ralink_ppe *ppe,
 			 struct flow_cls_offload *f,
-			 const struct ra_flow_data *data,
-			 struct ra_ppe_v1_output *out)
+			 const struct ralink_flow_data *data,
+			 struct ralink_ppe_v1_output *out)
 {
 	const struct ralink_port *port;
+#if IS_ENABLED(CONFIG_NET_DSA)
+	struct dsa_port *dp;
+	struct net_device *br;
+#endif
 
 	port = ralink_fe_find_port(ppe->fe, data->out_dev);
-	if (!port || ppe->fe->gsw)
-		return -EOPNOTSUPP;
+	if (!port) {
+		out->dp = 0;
+		out->to_cpu = true;
+		goto vlan;
+	}
+
+#if IS_ENABLED(CONFIG_NET_DSA)
+	dp = dsa_port_from_netdev(data->out_dev);
+	if (!IS_ERR(dp)) {
+		if (!dp->cpu_dp || !dp->cpu_dp->tag_ops ||
+		    dp->cpu_dp->tag_ops->proto != DSA_TAG_PROTO_RTL4_9)
+			return -EOPNOTSUPP;
+
+		out->dp = 1;
+
+
+		out->vlan1 = 4094 - dp->index;
+		out->vlan1_action = RALINK_PPE_V1_ACT_MODIFY;
+
+		goto pppoe;
+	}
+#endif
 
 	if (IS_ENABLED(CONFIG_RALINK_FE_ESW) && ppe->fe->esw &&
 	    !ppe->fe->esw->passthrough) {
@@ -211,10 +236,10 @@ ra_ppe_v1_resolve_output(struct ra_ppe *ppe,
 			if (data->vlan.push) {
 				out->vlan1 = data->vlan.push_vid;
 				out->vlan1_action = data->vlan.pop ?
-						    RA_PPE_V1_ACT_MODIFY :
-						    RA_PPE_V1_ACT_INSERT;
+						    RALINK_PPE_V1_ACT_MODIFY :
+						    RALINK_PPE_V1_ACT_INSERT;
 
-				out->vlan2_action = RA_PPE_V1_ACT_DELETE;
+				out->vlan2_action = RALINK_PPE_V1_ACT_DELETE;
 				goto pppoe;
 			}
 
@@ -227,15 +252,15 @@ ra_ppe_v1_resolve_output(struct ra_ppe *ppe,
 
 			out->vlan1 = pvid;
 			out->vlan1_action = data->vlan.pop ?
-						    RA_PPE_V1_ACT_DELETE :
-						    RA_PPE_V1_ACT_INSERT;
+						    RALINK_PPE_V1_ACT_DELETE :
+						    RALINK_PPE_V1_ACT_INSERT;
 
 			goto pppoe;
 		}
 
 		if (bridge_vid) {
 			out->vlan1 = bridge_vid;
-			out->vlan1_action = RA_PPE_V1_ACT_INSERT;
+			out->vlan1_action = RALINK_PPE_V1_ACT_INSERT;
 			out->dp = 1;
 
 			goto pppoe;
@@ -243,7 +268,7 @@ ra_ppe_v1_resolve_output(struct ra_ppe *ppe,
 #endif
 
 		out->vlan1 = RALINK_ESW_PORT_VID(port->id);
-		out->vlan1_action = RA_PPE_V1_ACT_INSERT;
+		out->vlan1_action = RALINK_PPE_V1_ACT_INSERT;
 		out->dp = 2;
 
 		goto pppoe;
@@ -259,21 +284,21 @@ ra_ppe_v1_resolve_output(struct ra_ppe *ppe,
 
 		out->dp = port->sp;
 	}
-
+vlan:
 	/*
 	 * Translate logical flower VLAN operations directly into
 	 * PPEv1 smart-VLAN semantics.
 	 */
 	if (data->vlan.pop && data->vlan.push) {
 		out->vlan1 = data->vlan.push_vid;
-		out->vlan1_action = RA_PPE_V1_ACT_MODIFY;
+		out->vlan1_action = RALINK_PPE_V1_ACT_MODIFY;
 	} else if (data->vlan.push) {
 		out->vlan1 = data->vlan.push_vid;
-		out->vlan1_action = RA_PPE_V1_ACT_INSERT;
+		out->vlan1_action = RALINK_PPE_V1_ACT_INSERT;
 	} else if (data->vlan.pop) {
-		out->vlan1_action = RA_PPE_V1_ACT_DELETE;
+		out->vlan1_action = RALINK_PPE_V1_ACT_DELETE;
 	} else {
-		out->vlan1_action = RA_PPE_V1_ACT_NONE;
+		out->vlan1_action = RALINK_PPE_V1_ACT_NONE;
 	}
 
 pppoe:
@@ -286,11 +311,11 @@ pppoe:
 }
 
 static void
-ra_ppe_v1_build_foe(struct ra_ppe_v1_foe_entry *foe,
-		    const struct ra_flow_data *data,
-		    const struct ra_ppe_v1_output *out)
+ralink_ppe_v1_build_foe(struct ralink_ppe_v1_foe_entry *foe,
+		    const struct ralink_flow_data *data,
+		    const struct ralink_ppe_v1_output *out)
 {
-	struct ra_ppe_v1_foe_ipv4 *ipv4 = &foe->ipv4;
+	struct ralink_ppe_v1_foe_ipv4 *ipv4 = &foe->ipv4;
 	u32 ib1, ib2;
 
 	memset(foe, 0, sizeof(*foe));
@@ -300,41 +325,41 @@ ra_ppe_v1_build_foe(struct ra_ppe_v1_foe_entry *foe,
 	 * construction explicit instead of relying on compiler bitfield
 	 * layout.
 	 */
-	ib1 = FIELD_PREP(RA_PPE_V1_IB1_PKT_TYPE,
-			 RA_PPE_V1_FOE_IPV4_HNAPT);
+	ib1 = FIELD_PREP(RALINK_PPE_V1_IB1_PKT_TYPE,
+			 RALINK_PPE_V1_FOE_IPV4_HNAPT);
 
 	if (data->l4proto == IPPROTO_UDP)
-		ib1 |= RA_PPE_V1_IB1_UDP;
+		ib1 |= RALINK_PPE_V1_IB1_UDP;
 
-	ib1 |= FIELD_PREP(RA_PPE_V1_IB1_VLAN1_ACTION,
+	ib1 |= FIELD_PREP(RALINK_PPE_V1_IB1_VLAN1_ACTION,
 			  out->vlan1_action);
-	ib1 |= FIELD_PREP(RA_PPE_V1_IB1_VLAN2_ACTION,
+	ib1 |= FIELD_PREP(RALINK_PPE_V1_IB1_VLAN2_ACTION,
 			  out->vlan2_action);
-	ib1 |= FIELD_PREP(RA_PPE_V1_IB1_SNAP_ACTION,
-			  RA_PPE_V1_ACT_NONE);
+	ib1 |= FIELD_PREP(RALINK_PPE_V1_IB1_SNAP_ACTION,
+			  RALINK_PPE_V1_ACT_NONE);
 
 	/*
 	 * flow_action provides PPPOE_PUSH but no corresponding PPPOE_POP.
 	 * PPEv1 DELETE is harmless for an unencapsulated routed packet, so
 	 * retain the existing PPEv1 policy here.
 	 */
-	ib1 |= FIELD_PREP(RA_PPE_V1_IB1_PPPOE_ACTION,
+	ib1 |= FIELD_PREP(RALINK_PPE_V1_IB1_PPPOE_ACTION,
 			  out->pppoe ?
-			  RA_PPE_V1_ACT_INSERT :
-			  RA_PPE_V1_ACT_DELETE);
+			  RALINK_PPE_V1_ACT_INSERT :
+			  RALINK_PPE_V1_ACT_DELETE);
 
-	ib1 |= RA_PPE_V1_IB1_TTL;
-	ib1 |= RA_PPE_V1_IB1_KEEPALIVE;
+	ib1 |= RALINK_PPE_V1_IB1_TTL;
+	ib1 |= RALINK_PPE_V1_IB1_KEEPALIVE;
 
 	/*
 	 * STATIC remains clear. State and timestamp are finalized by
-	 * ra_ppe_v1_foe_commit_locked().
+	 * ralink_ppe_v1_foe_commit_locked().
 	 *
 	 * INVALID is zero, but encode it explicitly to document the
 	 * publication protocol.
 	 */
-	ib1 |= FIELD_PREP(RA_PPE_V1_IB1_STATE,
-			  RA_PPE_V1_FOE_STATE_INVALID);
+	ib1 |= FIELD_PREP(RALINK_PPE_V1_IB1_STATE,
+			  RALINK_PPE_V1_FOE_STATE_INVALID);
 
 	ipv4->info_blk1 = ib1;
 
@@ -353,15 +378,15 @@ ra_ppe_v1_build_foe(struct ra_ppe_v1_foe_entry *foe,
 	ipv4->new_sport = ntohs(data->new_src_port);
 	ipv4->new_dport = ntohs(data->new_dst_port);
 
-	ra_ppe_v1_foe_set_mac(ipv4->dmac_hi, data->eth.h_dest);
-	ra_ppe_v1_foe_set_mac(ipv4->smac_hi, data->eth.h_source);
+	ralink_ppe_v1_foe_set_mac(ipv4->dmac_hi, data->eth.h_dest);
+	ralink_ppe_v1_foe_set_mac(ipv4->smac_hi, data->eth.h_source);
 
-	if (out->vlan1_action == RA_PPE_V1_ACT_INSERT ||
-	    out->vlan1_action == RA_PPE_V1_ACT_MODIFY)
+	if (out->vlan1_action == RALINK_PPE_V1_ACT_INSERT ||
+	    out->vlan1_action == RALINK_PPE_V1_ACT_MODIFY)
 		ipv4->vlan1 = out->vlan1;
 
-	if (out->vlan2_action == RA_PPE_V1_ACT_INSERT ||
-	    out->vlan2_action == RA_PPE_V1_ACT_MODIFY)
+	if (out->vlan2_action == RALINK_PPE_V1_ACT_INSERT ||
+	    out->vlan2_action == RALINK_PPE_V1_ACT_MODIFY)
 		ipv4->vlan2 = out->vlan2;
 
 	if (out->pppoe)
@@ -371,20 +396,21 @@ ra_ppe_v1_build_foe(struct ra_ppe_v1_foe_entry *foe,
 	 * Force the packet to the PPEv1 destination selected by output
 	 * topology. All other IB2 policy fields retain their zero defaults.
 	 */
-	ib2 = RA_PPE_V1_IB2_FD |
-	      FIELD_PREP(RA_PPE_V1_IB2_DP, out->dp);
+	ib2 = RALINK_PPE_V1_IB2_FD |
+	      FIELD_PREP(RALINK_PPE_V1_IB2_DP, out->dp) |
+	      FIELD_PREP(RALINK_PPE_V1_IB2_UP, 0);
 
 	ipv4->info_blk2 = ib2;
 }
 
 static int
-ra_ppe_v1_flow_prepare(struct ra_ppe *ppe,
+ralink_ppe_v1_flow_prepare(struct ralink_ppe *ppe,
 		       struct flow_cls_offload *f,
-		       const struct ra_flow_data *data,
-		       struct ra_flow_entry **flow)
+		       const struct ralink_flow_data *data,
+		       struct ralink_flow_entry **flow)
 {
-	struct ra_ppe_v1_flow_entry *entry;
-	struct ra_ppe_v1_output output = {};
+	struct ralink_ppe_v1_flow_entry *entry;
+	struct ralink_ppe_v1_output output = {};
 	int err;
 
 	/*
@@ -397,7 +423,7 @@ ra_ppe_v1_flow_prepare(struct ra_ppe *ppe,
 		return -EOPNOTSUPP;
 	}
 
-	err = ra_ppe_v1_resolve_output(ppe, f, data, &output);
+	err = ralink_ppe_v1_resolve_output(ppe, f, data, &output);
 	if (err)
 		return err;
 
@@ -405,7 +431,12 @@ ra_ppe_v1_flow_prepare(struct ra_ppe *ppe,
 	if (!entry)
 		return -ENOMEM;
 
-	ra_ppe_v1_build_foe(&entry->bind, data, &output);
+	ralink_ppe_v1_build_foe(&entry->bind, data, &output);
+
+	if (output.to_cpu) {
+		entry->flow.out_dev = data->out_dev;
+		dev_hold(entry->flow.out_dev);
+	}
 
 	*flow = &entry->flow;
 
@@ -413,8 +444,8 @@ ra_ppe_v1_flow_prepare(struct ra_ppe *ppe,
 }
 
 static void
-ra_ppe_v1_flow_remove(struct ra_ppe *ppe,
-		      struct ra_flow_entry *entry)
+ralink_ppe_v1_flow_remove(struct ralink_ppe *ppe,
+		      struct ralink_flow_entry *entry)
 {
 	unsigned long flags;
 
@@ -431,10 +462,10 @@ ra_ppe_v1_flow_remove(struct ra_ppe *ppe,
 		 * this software flow.
 		 */
 		if (hash < ppe->foe_entries &&
-		    ra_ppe_v1_flow_foe_is_bound(
-			    ra_ppe_v1_foe_entry(ppe, hash),
+		    ralink_ppe_v1_flow_foe_is_bound(
+			    ralink_ppe_v1_foe_entry(ppe, hash),
 			    &entry->key))
-			ra_ppe_v1_foe_clear_locked(ppe, hash);
+			ralink_ppe_v1_foe_clear_locked(ppe, hash);
 
 		entry->hash_valid = false;
 	}
@@ -443,43 +474,46 @@ ra_ppe_v1_flow_remove(struct ra_ppe *ppe,
 }
 
 static bool
-ra_ppe_v1_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive)
+ralink_ppe_v1_offload_check(struct ralink_ppe *ppe, u16 foe,
+	u8 reason, struct sk_buff *skb)
 {
-	struct ra_ppe_v1_flow_entry *v1_entry;
-	struct ra_ppe_v1_foe_entry *hw_entry;
-	struct ra_ppe_v1_foe_entry bind;
-	struct ra_flow_entry *entry;
-	struct ra_flow_key key;
+	struct ralink_ppe_v1_flow_entry *v1_entry;
+	struct ralink_ppe_v1_foe_entry *hw_entry;
+	struct ralink_ppe_v1_foe_entry bind;
+	struct ralink_flow_entry *entry;
+	struct ralink_flow_key key;
 	unsigned long flags;
 	bool ret = false;
+	bool keepalive = reason == RALINK_PPE_V1_REASON_HIT_BIND_KEEPALIVE;
+	bool forward = reason == RALINK_PPE_V1_REASON_HIT_BIND_FORCE_TO_CPU;
 
 	if (!ppe || foe >= ppe->foe_entries)
 		return false;
 
 	/*
 	 * The tuple table is read from RX/NAPI while the TC control path may
-	 * remove entries. RCU protects ra_flow_entry lifetime; ppe->lock
+	 * remove entries. RCU protects ralink_flow_entry lifetime; ppe->lock
 	 * protects hardware association state and direct FOE access.
 	 */
 	rcu_read_lock();
 
 	spin_lock_irqsave(&ppe->lock, flags);
 
-	hw_entry = ra_ppe_v1_foe_entry(ppe, foe);
+	hw_entry = ralink_ppe_v1_foe_entry(ppe, foe);
 
-	if (keepalive) {
+	if (keepalive || forward) {
 		/*
 		 * A keepalive reason must originate from a BIND entry.
 		 */
-		if (ra_ppe_v1_foe_state(hw_entry) !=
-		    RA_PPE_V1_FOE_STATE_BIND)
+		if (ralink_ppe_v1_foe_state(hw_entry) !=
+		    RALINK_PPE_V1_FOE_STATE_BIND)
 			goto out_unlock;
 	} else {
 		/*
 		 * Promotion is valid only for a hardware-learned UNBIND
 		 * entry.
 		 */
-		if (!ra_ppe_v1_foe_is_unbind(hw_entry))
+		if (!ralink_ppe_v1_foe_is_unbind(hw_entry))
 			goto out_unlock;
 	}
 
@@ -490,16 +524,16 @@ ra_ppe_v1_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive)
 	 */
 	dma_rmb();
 
-	if (!ra_ppe_v1_foe_is_ipv4_hnapt(hw_entry))
+	if (!ralink_ppe_v1_foe_is_ipv4_hnapt(hw_entry))
 		goto out_unlock;
 
-	ra_ppe_v1_flow_key_from_foe(&key, hw_entry);
+	ralink_ppe_v1_flow_key_from_foe(&key, hw_entry);
 
-	entry = ra_ppe_flow_lookup_tuple(ppe, &key);
+	entry = ralink_ppe_flow_lookup_tuple(ppe, &key);
 	if (!entry || entry->dead)
 		goto out_unlock;
 
-	if (keepalive) {
+	if (keepalive || forward) {
 		/*
 		 * Accept activity only from the FOE slot currently associated
 		 * with this software flow. This prevents a recycled hardware
@@ -507,6 +541,13 @@ ra_ppe_v1_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive)
 		 */
 		if (!entry->hash_valid || entry->hash != foe)
 			goto out_unlock;
+
+		if (forward) {
+			if (!entry->out_dev || !skb)
+				goto out_unlock;
+
+			skb->dev = entry->out_dev;
+		}
 
 		WRITE_ONCE(entry->lastused, jiffies);
 		ret = true;
@@ -523,15 +564,15 @@ ra_ppe_v1_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive)
 	 */
 	if (entry->hash_valid && entry->hash != foe) {
 		if (entry->hash < ppe->foe_entries &&
-		    ra_ppe_v1_flow_foe_is_bound(
-			    ra_ppe_v1_foe_entry(ppe, entry->hash),
+		    ralink_ppe_v1_flow_foe_is_bound(
+			    ralink_ppe_v1_foe_entry(ppe, entry->hash),
 			    &entry->key))
 			goto out_unlock;
 
 		entry->hash_valid = false;
 	}
 
-	v1_entry = ra_ppe_v1_flow_entry(entry);
+	v1_entry = ralink_ppe_v1_flow_entry(entry);
 	bind = v1_entry->bind;
 
 	/*
@@ -548,7 +589,7 @@ ra_ppe_v1_offload_check(struct ra_ppe *ppe, u16 foe, bool keepalive)
 	 * committed by another software path between authorization and BIND
 	 * publication.
 	 */
-	ra_ppe_v1_foe_commit_locked(ppe, foe, &bind);
+	ralink_ppe_v1_foe_commit_locked(ppe, foe, &bind);
 
 	entry->hash = foe;
 	entry->hash_valid = true;
@@ -563,8 +604,8 @@ out_unlock:
 	return ret;
 }
 
-const struct ra_ppe_offload_ops ra_ppe_v1_offload_ops = {
-	.prepare	= ra_ppe_v1_flow_prepare,
-	.remove		= ra_ppe_v1_flow_remove,
-	.check		= ra_ppe_v1_offload_check,
+const struct ralink_ppe_offload_ops ralink_ppe_v1_offload_ops = {
+	.prepare	= ralink_ppe_v1_flow_prepare,
+	.remove		= ralink_ppe_v1_flow_remove,
+	.check		= ralink_ppe_v1_offload_check,
 };
