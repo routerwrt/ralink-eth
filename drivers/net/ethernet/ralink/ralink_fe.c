@@ -1679,7 +1679,8 @@ rx_build_skb:
 	else
 		skb_checksum_none_assert(skb);
 
-	if (reason == priv->ppe_reason_force_cpu) {
+	if (IS_ENABLED(CONFIG_RALINK_FE_PPE) && priv->ppe &&
+	    reason == priv->ppe_reason_force_cpu) {
 		rcu_read_lock();
 
 		if (ralink_ppe_offload_check(priv->ppe, foe, reason, skb) &&
