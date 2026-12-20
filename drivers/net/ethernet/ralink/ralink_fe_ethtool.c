@@ -141,6 +141,33 @@ ralink_fe_set_pauseparam(struct net_device *ndev,
 	return phylink_ethtool_set_pauseparam(port->phylink, pause);
 }
 
+static void ralink_fe_get_channels(struct net_device *dev,
+				   struct ethtool_channels *ch)
+{
+	ch->max_rx = 1;
+	ch->max_tx = dev->num_tx_queues;
+	ch->rx_count = 1;
+	ch->tx_count = dev->real_num_tx_queues;
+}
+
+static int ralink_fe_set_channels(struct net_device *dev,
+				  struct ethtool_channels *ch)
+{
+	if (ch->rx_count != 1 || ch->combined_count || ch->other_count)
+		return -EINVAL;
+
+	if (!ch->tx_count || ch->tx_count > dev->num_tx_queues)
+		return -EINVAL;
+
+	if (ch->tx_count == dev->real_num_tx_queues)
+		return 0;
+
+	if (netdev_get_num_tc(dev))
+		return -EBUSY;
+
+	return netif_set_real_num_tx_queues(dev, ch->tx_count);
+}
+
 const struct ethtool_ops ralink_fe_ethtool_ops = {
 	.get_drvinfo		= ralink_fe_get_drvinfo,
 	.get_msglevel		= ralink_fe_get_msglevel,
@@ -152,4 +179,6 @@ const struct ethtool_ops ralink_fe_ethtool_ops = {
 	.get_sset_count		= ralink_fe_get_sset_count,
 	.get_strings		= ralink_fe_get_strings,
 	.get_ethtool_stats	= ralink_fe_get_ethtool_stats,
+	.get_channels		= ralink_fe_get_channels,
+	.set_channels		= ralink_fe_set_channels,
 };
