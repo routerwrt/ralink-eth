@@ -848,8 +848,6 @@ int ralink_gsw_set_rate(struct ralink_port *port, bool ingress,
 	u32 val = 0, kbps, man, exp = 0;
 	u32 reg;
 
-	if (!ralink_gsw_rate_supported(gsw, port->id))
-		return -EOPNOTSUPP;
 	if (rate) {
 		if (rate < 125 || rate > 12500000)
 			return -ERANGE;

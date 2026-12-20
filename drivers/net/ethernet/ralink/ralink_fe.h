@@ -347,43 +347,42 @@ struct ralink_gsw;
 struct ralink_esw;
 
 struct ralink_fe_soc_data {
-	const char            *name;
-	const struct ralink_fe_reg_map    *reg_map;
+	const char				*name;
+	const struct ralink_fe_reg_map		*reg_map;
 	u32            pdma_bt_size;
 
-	const struct ralink_pdma_sched_regs    *pdma_sched_regs;
-	enum ralink_pdma_sched_type    pdma_sched;
+	const struct ralink_pdma_sched_regs	*pdma_sched_regs;
+	enum ralink_pdma_sched_type		pdma_sched;
 
-	const struct ralink_cdm_regs *cdm_regs;
-	const struct ralink_gdma_regs *gdma1_regs;
-	const struct ralink_gdma_regs *gdma2_regs;
-	const struct ralink_sdm_regs *sdm_regs;
+	const struct ralink_cdm_regs		*cdm_regs;
+	const struct ralink_gdma_regs		*gdma1_regs;
+	const struct ralink_gdma_regs		*gdma2_regs;
+	const struct ralink_sdm_regs		*sdm_regs;
 
-	int (*init)(struct ralink_fe_priv *priv);
-	u8          num_gmacs;
+	int (*init)(struct ralink_fe_priv	*priv);
+	u8					num_gmacs;
 
-	u8            txqs;
-	u8            rxqs;
+	u8					txqs;
+	u8					rxqs;
 
-	bool            rx4_v2;
-	bool            rx4_sp_direct; /* Direct SP-to-netdev lookup. */
-	bool            esw_per_vlan_untag;
-	bool            esw_rate_limit;
-	bool            has_tso;
-	u32            tx4_port;
-	u32            vlan_id_base;
+	bool					rx4_v2;
+	/* Direct SP-to-netdev lookup. */
+	bool					rx4_sp_direct;
+	bool					has_tso;
+	u32					tx4_port;
+	u32					vlan_id_base;
 
-	u32            rx_csum_ctrl;
-	u32            rx_csum_ctrl_set;
-	u32            rx_csum_ctrl_clear;
-	u32            rx_csum_valid;
-	u32            rx_csum_clear;
+	u32					rx_csum_ctrl;
+	u32					rx_csum_ctrl_set;
+	u32					rx_csum_ctrl_clear;
+	u32					rx_csum_valid;
+	u32					rx_csum_clear;
 
-	u32            mac_adr_l;
-	u32            mac_adr_h;
+	u32					mac_adr_l;
+	u32					mac_adr_h;
 
-	bool           has_acl_v1;
-	u32            foe_entries;
+	bool					has_acl_v1;
+	u32					foe_entries;
 };
 
 struct ralink_fe_tx_stats {
@@ -515,8 +514,8 @@ struct ralink_fe_priv {
 
 	struct ralink_gsw		*gsw;
 	struct ralink_esw		*esw;
-	struct ralink_ppe			*ppe;
-	struct ralink_acl_v1_state		*acl_v1;
+	struct ralink_ppe		*ppe;
+	struct ralink_acl_v1_state	*acl_v1;
 	spinlock_t			reg_lock;
 	u8				ppe_reason_unbind_rate;
 	u8				ppe_reason_keepalive;

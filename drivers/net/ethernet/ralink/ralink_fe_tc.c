@@ -346,13 +346,10 @@ static int ralink_fe_flower_owner(struct ralink_fe_priv *priv,
 
 static LIST_HEAD(ralink_fe_block_cb_list);
 
-static bool ralink_fe_rate_supported(struct ralink_port *port, bool ingress)
+static bool ralink_fe_rate_supported(struct ralink_port *port)
 {
-	if (port->fe->esw)
-		return port->id <= 4 &&
-		       (!ingress || port->fe->soc->esw_rate_limit);
-
-	return ralink_gsw_rate_supported(port->fe->gsw, port->id);
+	return ralink_esw_rate_supported(port->fe->esw, port->id) ||
+	       ralink_gsw_rate_supported(port->fe->gsw, port->id);
 }
 
 static int ralink_fe_set_rate(struct ralink_port *port, bool ingress,
@@ -371,7 +368,7 @@ static int ralink_fe_matchall(struct ralink_port *port,
 	const struct flow_action_entry *act;
 	int err;
 
-	if (!ralink_fe_rate_supported(port, true))
+	if (!ralink_fe_rate_supported(port))
 		return -EOPNOTSUPP;
 	if (cls->command == TC_CLSMATCHALL_DESTROY) {
 		if (!port->police_active || port->police_cookie != cls->cookie)
@@ -408,7 +405,7 @@ static int ralink_fe_tbf(struct ralink_port *port,
 {
 	int err;
 
-	if (!ralink_fe_rate_supported(port, false) || tbf->parent != TC_H_ROOT)
+	if (!ralink_fe_rate_supported(port) || tbf->parent != TC_H_ROOT)
 		return -EOPNOTSUPP;
 
 	if (tbf->command == TC_TBF_DESTROY) {
@@ -488,7 +485,7 @@ static int ralink_fe_tc_setup_block(struct net_device *dev,
 		return -EOPNOTSUPP;
 
 	if (f->command == FLOW_BLOCK_BIND &&
-	    !ralink_fe_rate_supported(port, true) &&
+	    !ralink_fe_rate_supported(port) &&
 	    !ralink_acl_v2_supported(port->fe->gsw, port->id) &&
 	    !ralink_fe_acl_v1_supported(port))
 		return -EOPNOTSUPP;

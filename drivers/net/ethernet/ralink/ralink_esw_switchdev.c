@@ -328,7 +328,7 @@ static void ralink_esw_port_tags(struct ralink_esw *esw, u8 trunks)
 	u8 changed = READ_ONCE(esw->trunk_ports) ^ trunks;
 	int i;
 
-	if (esw->per_vlan_untag || !changed)
+	if (esw->soc->per_vlan_untag || !changed)
 		return;
 
 	WRITE_ONCE(esw->trunk_ports, trunks);
@@ -1154,7 +1154,7 @@ static int ralink_esw_vlan_event(struct ralink_esw_switchdev *swdev,
 			NL_SET_ERR_MSG_MOD(info->info.extack, "ESW VLAN table full");
 			return notifier_from_errno(slot);
 		}
-		if (p->filtering && !swdev->fe->esw->per_vlan_untag) {
+		if (p->filtering && !swdev->fe->esw->soc->per_vlan_untag) {
 			for (i = 0; i < RALINK_ESW_NUM_VLANS; i++) {
 				d = &swdev->vlans[i];
 				if (i == slot || !d->filtering ||
@@ -1260,7 +1260,7 @@ static int ralink_esw_switchdev_event(struct notifier_block *nb,
 				tagged |= d->members & ~d->untag;
 				untagged |= d->members & d->untag;
 			}
-			if (!swdev->fe->esw->per_vlan_untag &&
+			if (!swdev->fe->esw->soc->per_vlan_untag &&
 			    (tagged & untagged)) {
 				NL_SET_ERR_MSG_MOD(info->info.extack,
 						   "ESW requires consistent egress tagging on all VLANs of a port");

@@ -384,7 +384,7 @@ void ralink_esw_vlan_write(struct ralink_esw *esw, int slot, u16 vid,
 {
 	ralink_esw_set_vlan_members(esw, slot, 0);
 	ralink_esw_set_vlan_vid(esw, slot, vid);
-	if (esw->per_vlan_untag)
+	if (esw->soc->per_vlan_untag)
 		ralink_esw_set_field(esw, RALINK_ESW_VUB_BASE, slot,
 				     RALINK_ESW_TBL_WID_UTG,
 				     RALINK_ESW_TBL_PER_REG_4, untag);
@@ -607,7 +607,7 @@ static void ralink_esw_setup_standalone(struct ralink_esw *esw)
 		       RALINK_ESW_POC1_DIS_LRNING);
 
 	poc2 = RALINK_ESW_POC2_ENAGING;
-	if (esw->per_vlan_untag)
+	if (esw->soc->per_vlan_untag)
 		poc2 |= RALINK_ESW_POC2_PER_VLAN_UNTAG_EN;
 	else
 		poc2 |= FIELD_PREP(RALINK_ESW_POC2_UNTAG_EN, untag);
@@ -854,13 +854,6 @@ int ralink_esw_set_rate(struct ralink_port *port, bool ingress,
 	u32 mask, val = 0, reg, token = 0;
 	int i;
 
-	if (!esw || port->id > 4 ||
-	    !(esw->user_port_mask & BIT(port->id)))
-		return -EOPNOTSUPP;
-
-	if (!port->fe->soc->esw_rate_limit)
-		return -EOPNOTSUPP;
-
 	if (rate > 12500000 || (ingress && rate && (!burst || burst > U16_MAX)))
 		return -ERANGE;
 
@@ -1000,15 +993,34 @@ static void ralink_esw_clk_put(void *data)
 	clk_put(clk);
 }
 
+static const struct ralink_esw_soc_data rt305x_data = {
+	.per_vlan_untag = false,
+	.has_tx_cntr = false,
+	.has_rate_limit = false,
+};
+
+static const struct ralink_esw_soc_data rt5350_data = {
+	.per_vlan_untag = true,
+	.has_tx_cntr = true,
+	.has_rate_limit = true,
+};
+
+static const struct of_device_id ralink_esw_of_match[] = {
+	{ .compatible = "ralink,rt305x-esw", .data = &rt305x_data },
+	{ .compatible = "ralink,rt5350-esw", .data = &rt5350_data },
+	{ .compatible = "mediatek,mt76x8-esw", .data = &rt5350_data },
+	{ }
+};
+
 static struct device_node *ralink_esw_find_node(struct device_node *fe)
 {
 	struct device_node *np;
 
 	np = of_parse_phandle(fe, "ralink,esw", 0);
 	if (!np)
-		return of_find_compatible_node(NULL, NULL, "ralink,rt305x-esw");
+		return of_find_matching_node(NULL, ralink_esw_of_match);
 
-	if (!of_device_is_compatible(np, "ralink,rt305x-esw")) {
+	if (!of_match_node(ralink_esw_of_match, np)) {
 		of_node_put(np);
 		return NULL;
 	}
@@ -1029,11 +1041,11 @@ int ralink_esw_init(struct ralink_fe_priv *priv)
 		return -ENOMEM;
 
 	esw->dev = dev;
-	esw->per_vlan_untag = priv->soc->esw_per_vlan_untag;
 	esw->np = ralink_esw_find_node(dev->of_node);
 	if (!esw->np)
 		return dev_err_probe(dev, -ENODEV, "missing ESW node\n");
 
+	esw->soc = of_match_node(ralink_esw_of_match, esw->np)->data;
 	ret = devm_add_action_or_reset(dev, ralink_esw_node_put, esw->np);
 	if (ret)
 		return ret;

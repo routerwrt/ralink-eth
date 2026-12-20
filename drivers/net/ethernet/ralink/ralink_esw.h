@@ -301,25 +301,30 @@ struct sk_buff;
 struct net_device;
 struct netlink_callback;
 
+struct ralink_esw_soc_data {
+	bool per_vlan_untag;
+	bool has_tx_cntr;
+	bool has_rate_limit;
+};
 
 struct ralink_esw {
-	struct device *dev;
-	struct device_node *np;
-	void __iomem *base;
-	struct mutex reg_mutex;
-	phy_interface_t interface[RALINK_ESW_CPU_PORT];
-	u8 user_port_mask;
-	u8 cpu_port;
-	u16 cpu_speed;
-	bool passthrough;
-	bool per_vlan_untag;
+	struct device				*dev;
+	struct device_node			*np;
+	void __iomem				*base;
+	const struct ralink_esw_soc_data	*soc;
+	struct mutex				reg_mutex;
+	phy_interface_t				interface[RALINK_ESW_CPU_PORT];
+	u8					user_port_mask;
+	u8					cpu_port;
+	u16					cpu_speed;
+	bool					passthrough;
 #if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
-	struct ralink_esw_switchdev *swdev;
+	struct ralink_esw_switchdev		*swdev;
 	/* Zero: isolated, private VID: unaware, VLAN_N_VID: aware. */
-	u16 bridge_vid[RALINK_ESW_CPU_PORT];
+	u16					bridge_vid[RALINK_ESW_CPU_PORT];
 	/* Active shared slots: VID in low 16 bits, member mask above. */
-	u32 rx_vlan[RALINK_ESW_NUM_VLANS];
-	u8 trunk_ports;
+	u32					rx_vlan[RALINK_ESW_NUM_VLANS];
+	u8					trunk_ports;
 #endif
 };
 
@@ -328,51 +333,66 @@ void ralink_esw_vlan_write(struct ralink_esw *esw, int slot, u16 vid,
 			   u8 members, u8 untag);
 void ralink_esw_port_pvid_set(struct ralink_esw *esw, int port, u16 vid);
 
-#if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
-int ralink_esw_switchdev_init(struct ralink_fe_priv *priv);
-int ralink_esw_acl_bridge_vid(struct ralink_fe_priv *priv,
-			      struct net_device *bridge, u16 *vid);
-void ralink_esw_switchdev_quiesce(struct ralink_fe_priv *priv);
-int ralink_esw_fdb_dump(struct sk_buff *skb, struct netlink_callback *cb,
-			struct net_device *dev, struct net_device *filter_dev,
-			int *idx);
-#else
-static inline void ralink_esw_switchdev_quiesce(struct ralink_fe_priv *priv)
-{
-}
-static inline int ralink_esw_switchdev_init(struct ralink_fe_priv *priv)
-{
-	return 0;
-}
-#endif
-
 #if IS_ENABLED(CONFIG_RALINK_FE_ESW)
 int ralink_esw_init(struct ralink_fe_priv *priv);
-int ralink_esw_set_rate(struct ralink_port *port, bool ingress,
-			u64 rate, u32 burst);
 struct ralink_port *ralink_esw_rx_port(struct ralink_fe_priv *priv,
-					struct sk_buff *skb);
+				     struct sk_buff *skb);
 int ralink_esw_tx_prepare(struct ralink_port *port, struct sk_buff **pskb,
 			  u32 *info4);
-#else
-static inline int ralink_esw_set_rate(struct ralink_port *port, bool ingress,
-					u64 rate, u32 burst)
+int ralink_esw_set_rate(struct ralink_port *port, bool ingress,
+		       u64 rate, u32 burst);
+
+static inline bool ralink_esw_rate_supported(struct ralink_esw *esw, u8 id)
 {
-	return -EOPNOTSUPP;
+	return esw && esw->soc->has_rate_limit &&
+	       id < 5 && (esw->user_port_mask & BIT(id));
 }
+#else
 static inline int ralink_esw_init(struct ralink_fe_priv *priv)
 {
 	return -EOPNOTSUPP;
 }
+
+static inline struct ralink_port *
+ralink_esw_rx_port(struct ralink_fe_priv *priv, struct sk_buff *skb)
+{
+	return NULL;
+}
+
 static inline int ralink_esw_tx_prepare(struct ralink_port *port,
 					struct sk_buff **pskb, u32 *info4)
 {
 	return -EOPNOTSUPP;
 }
-static inline struct ralink_port *
-ralink_esw_rx_port(struct ralink_fe_priv *priv, struct sk_buff *skb)
+
+static inline int ralink_esw_set_rate(struct ralink_port *port, bool ingress,
+				     u64 rate, u32 burst)
 {
-	return NULL;
+	return -EOPNOTSUPP;
+}
+
+static inline bool ralink_esw_rate_supported(struct ralink_esw *esw, u8 id)
+{
+	return false;
+}
+#endif
+
+#if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
+int ralink_esw_switchdev_init(struct ralink_fe_priv *priv);
+void ralink_esw_switchdev_quiesce(struct ralink_fe_priv *priv);
+int ralink_esw_acl_bridge_vid(struct ralink_fe_priv *priv,
+			     struct net_device *bridge, u16 *vid);
+int ralink_esw_fdb_dump(struct sk_buff *skb, struct netlink_callback *cb,
+		       struct net_device *dev, struct net_device *filter_dev,
+		       int *idx);
+#else
+static inline int ralink_esw_switchdev_init(struct ralink_fe_priv *priv)
+{
+	return 0;
+}
+
+static inline void ralink_esw_switchdev_quiesce(struct ralink_fe_priv *priv)
+{
 }
 #endif
 
