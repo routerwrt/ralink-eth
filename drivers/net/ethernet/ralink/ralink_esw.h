@@ -290,9 +290,10 @@ static inline u32 ralink_esw_tbl_mask(u16 idx, u16 per_reg, u16 width)
 
 #define RALINK_ESW_PRIVATE_VID_MIN		4080
 #define RALINK_ESW_PORT_VID_BASE		4094
-#define RALINK_ESW_PORT_VID(p)			(4094 - (p))
-#define RALINK_ESW_BRIDGE_VID(b)		(4088 - (b))
-
+#define RALINK_ESW_BRIDGE_BASE			4088
+#define RALINK_ESW_PORT_VID(p)			(RALINK_ESW_PORT_VID_BASE - (p))
+#define RALINK_ESW_BRIDGE_VID(b)		(RALINK_ESW_BRIDGE_BASE - (b))
+#define RALINK_ESW_VID_PORT(v)			(RALINK_ESW_PORT_VID_BASE - (v))
 struct ralink_esw_switchdev;
 struct ralink_fe_priv;
 struct ralink_port;
@@ -335,18 +336,50 @@ void ralink_esw_port_pvid_set(struct ralink_esw *esw, int port, u16 vid);
 
 #if IS_ENABLED(CONFIG_RALINK_FE_ESW)
 int ralink_esw_init(struct ralink_fe_priv *priv);
-struct ralink_port *ralink_esw_rx_port(struct ralink_fe_priv *priv,
-				     struct sk_buff *skb);
+
 int ralink_esw_tx_prepare(struct ralink_port *port, struct sk_buff **pskb,
 			  u32 *info4);
+
 int ralink_esw_set_rate(struct ralink_port *port, bool ingress,
-		       u64 rate, u32 burst);
+		        u64 rate, u32 burst);
 
 static inline bool ralink_esw_rate_supported(struct ralink_esw *esw, u8 id)
 {
 	return esw && esw->soc->has_rate_limit &&
 	       id < 5 && (esw->user_port_mask & BIT(id));
 }
+
+struct ralink_port *
+ralink_esw_rx_slow(struct ralink_fe_priv *priv, struct sk_buff *skb);
+
+static inline struct ralink_port *
+ralink_esw_rx_port(struct ralink_fe_priv *priv, struct sk_buff *skb)
+{
+	struct vlan_ethhdr *vh = (void *)skb->data;
+	struct ralink_port *port;
+	u16 tpid = ntohs(vh->h_vlan_proto);
+	u8 sp = tpid & RALINK_ESW_TPID_PORT_MASK;
+
+	if (unlikely((tpid & ~RALINK_ESW_TPID_PORT_MASK) != ETH_P_8021Q))
+		return NULL;
+
+	if (!sp)
+		return ralink_esw_rx_slow(priv, skb);
+
+	port = READ_ONCE(priv->rx_ports[sp]);
+	if (unlikely(!port || !READ_ONCE(port->active)))
+		return NULL;
+
+	memmove(skb->data + VLAN_HLEN, skb->data, 2 * ETH_ALEN);
+	skb_pull(skb, VLAN_HLEN);
+
+#if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
+	skb->offload_fwd_mark = !!READ_ONCE(priv->esw->bridge_vid[sp]);
+#endif
+
+	return port;
+}
+
 #else
 static inline int ralink_esw_init(struct ralink_fe_priv *priv)
 {
@@ -385,6 +418,10 @@ int ralink_esw_acl_bridge_vid(struct ralink_fe_priv *priv,
 int ralink_esw_fdb_dump(struct sk_buff *skb, struct netlink_callback *cb,
 		       struct net_device *dev, struct net_device *filter_dev,
 		       int *idx);
+
+struct ralink_port * ralink_esw_switchdev_rx(struct ralink_fe_priv *priv,
+		       struct sk_buff *skb, u16 vid);
+
 #else
 static inline int ralink_esw_switchdev_init(struct ralink_fe_priv *priv)
 {
