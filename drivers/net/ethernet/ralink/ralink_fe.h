@@ -141,45 +141,49 @@ static const u32 rx_rst[] = {
 #define FE_US_CYC_CNT_MASK		GENMASK(15, 8)
 #define FE_US_CYC_CNT_SET(v)		FIELD_PREP(FE_US_CYC_CNT_MASK, (v))
 
-#define SDM_PORT_MAP        BIT(22)
-#define SDM_UDPCS        BIT(18)
-#define SDM_TCPCS        BIT(17)
-#define SDM_IPCS        BIT(16)
+#define SDM_PDMA_FC			BIT(23)
+#define SDM_PORT_MAP			BIT(22)
+#define SDM_TCI_81xx			BIT(20)
+#define SDM_UDPCS			BIT(18)
+#define SDM_TCPCS			BIT(17)
+#define SDM_IPCS			BIT(16)
 
 /* GDM */
-#define GDM_TCI_81XX		BIT(24)
-#define GDM_ICS_EN		BIT(22)
-#define GDM_TCS_EN		BIT(21)
-#define GDM_UCS_EN		BIT(20)
+#define GDM_TCI_81XX			BIT(24)
+#define GDM_ICS_EN			BIT(22)
+#define GDM_TCS_EN			BIT(21)
+#define GDM_UCS_EN			BIT(20)
 
-#define GDM_SHPR_EN        BIT(24)
+#define GDM_SHPR_EN			BIT(24)
 
-#define FE_COS_MAP        0x00d8
-#define FE_COS_PORT_PRI_EN    BIT(31)
-#define FE_COS_EXT_SW_EN    BIT(30)
-#define FE_COS_PORT_QUEUE(p, q)    ((u32)(q) << (16 + (p) * 2))
+#define FE_COS_MAP			0x00d8
+#define FE_COS_PORT_PRI_EN		BIT(31)
+#define FE_COS_EXT_SW_EN		BIT(30)
+#define FE_COS_PORT_QUEUE(p, q)		((u32)(q) << (16 + (p) * 2))
 
 /* MT7620 GSW <-> PDMA flow control */
-#define FE_G2P_FC		0x0018
-#define FE_P2G_FC		0x001c
+#define FE_G2P_FC			0x0018
+#define FE_P2G_FC			0x001c
 
 /* PSE */
-#define FE_RST_GL		0x0004
-#define FE_RST_PSE		BIT(0)
+#define FE_RST_GL			0x0004
+#define FE_RST_PSE			BIT(0)
 
-#define PSE_FQFC_CFG		0x0500
-#define PSE_IQ_CFG		0x0504
-#define PSE_QUE_STA		0x0508
+#define PSE_FQFC_CFG			0x0500
+#define PSE_IQ_CFG			0x0504
+#define PSE_QUE_STA			0x0508
 
 /* CDM_CSG_CFG */
-#define CDM_CSG_CFG		0x0400
-#define CDM_CSG_CFG_INS_VLAN_MASK    GENMASK(31, 16)
-#define CDM_CSG_CFG_SP_RING_MASK    GENMASK(15, 8)
-#define CDM_CSG_CFG_SP_RING(port)    BIT(8 + (port))
+#define CDM_CSG_CFG			0x0400
+#define CDM_CSG_CFG_INS_VLAN_MASK	GENMASK(31, 16)
 
-#define CDM_ICS_GEN_EN            BIT(2)
-#define CDM_UCS_GEN_EN            BIT(1)
-#define CDM_TCS_GEN_EN            BIT(0)
+/* common CDM / SDM port mapping */
+#define FE_SP_RING_MASK			GENMASK(15, 8)
+#define FE_SP_RING(port)		FIELD_PREP(FE_SP_RING_MASK, BIT(port))
+
+#define CDM_ICS_GEN_EN			BIT(2)
+#define CDM_UCS_GEN_EN			BIT(1)
+#define CDM_TCS_GEN_EN			BIT(0)
 
 /* ---- descriptors ---- */
 struct ralink_fe_tx_desc {
@@ -189,34 +193,34 @@ struct ralink_fe_tx_desc {
 	u32 info4; /* reserved (kept 0 for cross-SoC compatibility) */
 };
 
-#define TX2_DMA_SDL1_MASK    GENMASK(13, 0)
-#define TX2_DMA_LS1        BIT(14)
-#define TX2_DMA_SDL0_MASK    GENMASK(29, 16)
-#define TX2_DMA_LS0        BIT(30)
-#define TX2_DMA_DONE        BIT(31)
+#define TX2_DMA_SDL1_MASK		GENMASK(13, 0)
+#define TX2_DMA_LS1			BIT(14)
+#define TX2_DMA_SDL0_MASK		GENMASK(29, 16)
+#define TX2_DMA_LS0			BIT(30)
+#define TX2_DMA_DONE			BIT(31)
 
-#define TX2_DMA_SDL1(_x)    FIELD_PREP(TX2_DMA_SDL1_MASK, (_x))
-#define TX2_DMA_SDL0(_x)    FIELD_PREP(TX2_DMA_SDL0_MASK, (_x))
-#define TX2_DMA_SDL1_GET(_x)    FIELD_GET(TX2_DMA_SDL1_MASK, (_x))
-#define TX2_DMA_SDL0_GET(_x)    FIELD_GET(TX2_DMA_SDL0_MASK, (_x))
+#define TX2_DMA_SDL1(_x)		FIELD_PREP(TX2_DMA_SDL1_MASK, (_x))
+#define TX2_DMA_SDL0(_x)		FIELD_PREP(TX2_DMA_SDL0_MASK, (_x))
+#define TX2_DMA_SDL1_GET(_x)		FIELD_GET(TX2_DMA_SDL1_MASK, (_x))
+#define TX2_DMA_SDL0_GET(_x)		FIELD_GET(TX2_DMA_SDL0_MASK, (_x))
 
-#define TX4_DMA_ICO        BIT(31)
-#define TX4_DMA_UCO        BIT(30)
-#define TX4_DMA_TCO        BIT(29)
-#define TX4_DMA_TSO        BIT(28)
+#define TX4_DMA_ICO			BIT(31)
+#define TX4_DMA_UCO			BIT(30)
+#define TX4_DMA_TCO			BIT(29)
+#define TX4_DMA_TSO			BIT(28)
 
-#define TX4_DMA_PN_MASK        GENMASK(26, 24)
-#define TX4_DMA_QN_MASK        GENMASK(18, 16)
+#define TX4_DMA_PN_MASK			GENMASK(26, 24)
+#define TX4_DMA_QN_MASK			GENMASK(18, 16)
 
-#define TX4_DMA_INSV        BIT(7)
-#define TX4_DMA_VPRI        GENMASK(6, 4)
-#define TX4_DMA_VIDX        GENMASK(3, 0)
+#define TX4_DMA_INSV			BIT(7)
+#define TX4_DMA_VPRI			GENMASK(6, 4)
+#define TX4_DMA_VIDX			GENMASK(3, 0)
 
-#define TX4_DMA_PN(_x)        FIELD_PREP(TX4_DMA_PN_MASK, (_x))
-#define TX4_DMA_QN(_x)        FIELD_PREP(TX4_DMA_QN_MASK, (_x))
+#define TX4_DMA_PN(_x)			FIELD_PREP(TX4_DMA_PN_MASK, (_x))
+#define TX4_DMA_QN(_x)			FIELD_PREP(TX4_DMA_QN_MASK, (_x))
 
-#define MT7620_FP_BMAP        GENMASK(27, 20)
-#define TX4_DMA_FP(_x)        FIELD_PREP(MT7620_FP_BMAP, (_x))
+#define MT7620_FP_BMAP			GENMASK(27, 20)
+#define TX4_DMA_FP(_x)			FIELD_PREP(MT7620_FP_BMAP, (_x))
 
 struct ralink_fe_rx_desc {
 	u32 info1; /* addr */
@@ -225,62 +229,62 @@ struct ralink_fe_rx_desc {
 	u32 info4; /* checksum flags etc. */
 };
 
-#define RX2_DMA_SDL1_MASK    GENMASK(13, 0)
-#define RX2_DMA_SDL0_MASK    GENMASK(29, 16)
-#define RX2_DMA_LS0        BIT(30)
-#define RX2_DMA_DONE        BIT(31)
+#define RX2_DMA_SDL1_MASK		GENMASK(13, 0)
+#define RX2_DMA_SDL0_MASK		GENMASK(29, 16)
+#define RX2_DMA_LS0			BIT(30)
+#define RX2_DMA_DONE			BIT(31)
 
-#define RX2_DMA_SDL1(_x)    FIELD_PREP(RX2_DMA_SDL1_MASK, (_x))
-#define RX2_DMA_SDL0(_x)    FIELD_PREP(RX2_DMA_SDL0_MASK, (_x))
-#define RX2_DMA_SDL1_GET(_x)    FIELD_GET(RX2_DMA_SDL1_MASK, (_x))
-#define RX2_DMA_SDL0_GET(_x)    FIELD_GET(RX2_DMA_SDL0_MASK, (_x))
+#define RX2_DMA_SDL1(_x)		FIELD_PREP(RX2_DMA_SDL1_MASK, (_x))
+#define RX2_DMA_SDL0(_x)		FIELD_PREP(RX2_DMA_SDL0_MASK, (_x))
+#define RX2_DMA_SDL1_GET(_x)		FIELD_GET(RX2_DMA_SDL1_MASK, (_x))
+#define RX2_DMA_SDL0_GET(_x)		FIELD_GET(RX2_DMA_SDL0_MASK, (_x))
 
 /*
  * RX4_V1_L4FVLD means the L4 checksum result is valid for this packet
  * (IPv4, no fragments, TCP/UDP). RX4_V1_L4F indicates checksum failure.
  */
-#define RX4_V1_IPFVLD        BIT(31)
-#define RX4_V1_L4FVLD        BIT(30)
-#define RX4_V1_IPF        BIT(29)
-#define RX4_V1_L4F        BIT(28)
-#define RX4_V1_AIS        BIT(27)
-#define RX4_V1_SP_MASK        GENMASK(26, 24)
-#define RX4_V1_AI_MASK        GENMASK(23, 16)
-#define RX4_V1_FVLD        BIT(14)
-#define RX4_V1_FOE_ENTRY    GENMASK(13, 0)
+#define RX4_V1_IPFVLD			BIT(31)
+#define RX4_V1_L4FVLD			BIT(30)
+#define RX4_V1_IPF			BIT(29)
+#define RX4_V1_L4F			BIT(28)
+#define RX4_V1_AIS			BIT(27)
+#define RX4_V1_SP_MASK			GENMASK(26, 24)
+#define RX4_V1_AI_MASK			GENMASK(23, 16)
+#define RX4_V1_FVLD			BIT(14)
+#define RX4_V1_FOE_ENTRY		GENMASK(13, 0)
 
-#define RX4_V1_SP_GET(_x)    FIELD_GET(RX4_V1_SP_MASK, (_x))
-#define RX4_V1_AI_GET(_x)    FIELD_GET(RX4_V1_AI_MASK, (_x))
-#define RX4_V1_FOE_GET(_x)    FIELD_GET(RX4_V1_FOE_ENTRY, (_x))
+#define RX4_V1_SP_GET(_x)		FIELD_GET(RX4_V1_SP_MASK, (_x))
+#define RX4_V1_AI_GET(_x)		FIELD_GET(RX4_V1_AI_MASK, (_x))
+#define RX4_V1_FOE_GET(_x)		FIELD_GET(RX4_V1_FOE_ENTRY, (_x))
 
-#define RX4_V2_PKT_INFO        GENMASK(27, 22)
-#define RX4_V2_PKT_IPV6        BIT(27)
-#define RX4_V2_PKT_IPV4        BIT(26)
-#define RX4_V2_PKT_IP_ERR    BIT(25)
-#define RX4_V2_PKT_TCP_ACK    BIT(24)
-#define RX4_V2_PKT_L4_VALID    BIT(23)
-#define RX4_V2_PKT_L4_ERR    BIT(22)
+#define RX4_V2_PKT_INFO			GENMASK(27, 22)
+#define RX4_V2_PKT_IPV6			BIT(27)
+#define RX4_V2_PKT_IPV4			BIT(26)
+#define RX4_V2_PKT_IP_ERR		BIT(25)
+#define RX4_V2_PKT_TCP_ACK		BIT(24)
+#define RX4_V2_PKT_L4_VALID		BIT(23)
+#define RX4_V2_PKT_L4_ERR		BIT(22)
 /*
  * When SP == 6, bits 26:22 may instead carry the user-defined field.
  */
-#define RX4_V2_UDF        GENMASK(26, 22)
-#define RX4_V2_SP        GENMASK(21, 19)
-#define RX4_V2_PPE_CPU_REASON    GENMASK(18, 14)
-#define RX4_V2_PPE_ENTRY    GENMASK(13, 0)
+#define RX4_V2_UDF			GENMASK(26, 22)
+#define RX4_V2_SP			GENMASK(21, 19)
+#define RX4_V2_PPE_CPU_REASON		GENMASK(18, 14)
+#define RX4_V2_PPE_ENTRY		GENMASK(13, 0)
 
-#define RX4_V2_PPE_ENTRY_INVALID    0x3fff
+#define RX4_V2_PPE_ENTRY_INVALID	0x3fff
 
-#define RX4_V2_SP_GET(_x)    FIELD_GET(RX4_V2_SP, (_x))
-#define RX4_V2_REASON_GET(_x)    FIELD_GET(RX4_V2_PPE_CPU_REASON, (_x))
-#define RX4_V2_FOE_GET(_x)    FIELD_GET(RX4_V2_PPE_ENTRY, (_x))
+#define RX4_V2_SP_GET(_x)		FIELD_GET(RX4_V2_SP, (_x))
+#define RX4_V2_REASON_GET(_x)		FIELD_GET(RX4_V2_PPE_CPU_REASON, (_x))
+#define RX4_V2_FOE_GET(_x)		FIELD_GET(RX4_V2_PPE_ENTRY, (_x))
 
 
 /* ---- private ---- */
-#define RALINK_FE_TX_MAP0_PAGE  BIT(0)
-#define RALINK_FE_TX_MAP1_PAGE  BIT(1)
+#define RALINK_FE_TX_MAP0_PAGE		BIT(0)
+#define RALINK_FE_TX_MAP1_PAGE		BIT(1)
 /* The first descriptor borrows both addresses; the suffix owns the head map. */
-#define RALINK_FE_TX_MAP_TAG_FIRST BIT(2)
-#define RALINK_FE_TX_MAP_TAG_TAIL  BIT(3)
+#define RALINK_FE_TX_MAP_TAG_FIRST	BIT(2)
+#define RALINK_FE_TX_MAP_TAG_TAIL	BIT(3)
 
 enum ralink_tx4_port {
 	RALINK_TX4_NONE = 0,

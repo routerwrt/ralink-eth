@@ -111,19 +111,19 @@ void ralink_fe_port_set_queues(struct ralink_port *port, bool bridged)
 	struct ralink_fe_priv *priv = port->fe;
 	u32 reg, val, mask;
 
-	if (priv->rxqs > 1) {
-		reg = priv->soc->sdm_regs ?
-		      priv->soc->sdm_regs->rring :
-		      priv->soc->cdm_regs->csg_cfg;
+	if (priv->rxqs <= 1)
+		return;
 
-		mask = BIT(8 + port->id);
-		val = ralink_fe_r32(priv, reg);
-		val = bridged ? val | mask : val & ~mask;
-		ralink_fe_w32(priv, reg, val);
-	}
+	reg = priv->soc->sdm_regs ?
+	      priv->soc->sdm_regs->rring :
+	      priv->soc->cdm_regs->csg_cfg;
+
+	mask = FE_SP_RING(port->id);
+	ralink_fe_m32(priv, reg, mask, bridged ? mask : 0);
 }
 
-static const struct dim_cq_moder ralink_rx_dim_profiles[] = {
+/* RT2880 - RTL8366 1 gbps profiles
+static const struct dim_cq_moder ralink_1gb_rx_dim_profiles[] = {
 	{ .usec = 20,  .pkts = 4  },
 	{ .usec = 40,  .pkts = 8  },
 	{ .usec = 80,  .pkts = 16 },
@@ -1180,7 +1180,9 @@ static int ralink_port_init(struct net_device *ndev)
 		return ret;
 
 	priv->ports[port->id] = port;
-	priv->rx_ports[port->sp] = port;
+	WRITE_ONCE(priv->rx_ports[port->sp], port);
+
+	ralink_fe_port_set_queues(port, false);
 
 	return 0;
 }
@@ -2307,21 +2309,26 @@ static void ralink_fe_sdm_init(struct ralink_fe_priv *priv)
 	val = ralink_fe_r32(priv, sdm->con);
 
 	/* Source-port-based RX ring selection. */
-	val |= SDM_PORT_MAP;
+	val |= SDM_PORT_MAP | SDM_TCI_81xx;
 
 	/*
 	 * Report checksum errors in the RX descriptor instead of
 	 * dropping the packet in SDM.
 	 */
 	val &= ~(SDM_UDPCS | SDM_TCPCS | SDM_IPCS);
+	/*
+	 * Disable SDM TX flow control. On MT7628, enabling flow
+	 * control can stall TX DMA and advance the TX0 DMA index
+	 * beyond the producer index.
+	 */
+	val &= ~SDM_PDMA_FC;
 
 	ralink_fe_w32(priv, sdm->con, val);
+	/* Disable SDM TX flow-control mapping. */
+	ralink_fe_w32(priv, sdm->tring, 0);
 
 	/* Initially direct all source ports to RX ring 0. */
 	ralink_fe_w32(priv, sdm->rring, 0);
-
-	/* Disable SDM TX flow-control mapping. */
-	ralink_fe_w32(priv, sdm->tring, 0);
 }
 
 #if IS_ENABLED(CONFIG_RALINK_FE_PPE)
@@ -2836,7 +2843,7 @@ static const struct ralink_gdma_regs mt7620_gdma2_regs = {
 	/* no sch_cfg */
 };
 
-static const struct ralink_sdm_regs sdm_v1_regs = {
+static const struct ralink_sdm_regs sdm_regs = {
 	.con    = 0x0c00,
 	.rring    = 0x0c04,
 	.tring    = 0x0c08,
@@ -2949,7 +2956,7 @@ static const struct ralink_fe_soc_data rt5350_data = {
 
 	.pdma_sched = RALINK_PDMA_SCHED_WRR,
 	.pdma_sched_regs = &pdmav2_sched_regs,
-	.sdm_regs = &sdm_v1_regs,
+	.sdm_regs = &sdm_regs,
 
 	.txqs = 4,
 	.rxqs = 2,
@@ -3013,7 +3020,7 @@ static const struct ralink_fe_soc_data mt76x8_data = {
 
 	.pdma_sched = RALINK_PDMA_SCHED_WRR,
 	.pdma_sched_regs = &pdmav2_sched_regs,
-	.sdm_regs = &sdm_v1_regs,
+	.sdm_regs = &sdm_regs,
 
 	.txqs = 4,
 	.rxqs = 2,
