@@ -10,12 +10,11 @@
 
 /* --- configurable --- */
 #define RALINK_FE_TX_RING_SIZE		128
-#define RALINK_FE_TX_RING_SIZE_SG	256
 #define RALINK_FE_RX_RING_SIZE		256
 
 #define RALINK_FE_NAPI_RX		64
 #define RALINK_FE_NAPI_TX		64
-#define RALINK_FE_TX_POLL_QUANTUM	8
+#define RALINK_FE_TX_POLL_QUANTUM	16
 
 #define RALINK_FE_TX_STOP_RESERVE	\
 	max_t(unsigned int, 16, DIV_ROUND_UP(MAX_SKB_FRAGS + 3, 2))
@@ -23,7 +22,7 @@
 
 #define RALINK_MAX_PORTS		8
 #define RALINK_MAX_TX_RINGS		4
-#define RALINK_MAX_TX_QUEUES		8
+#define RALINK_MAX_TX_QUEUES		4
 #define RALINK_FE_VLAN_SLOTS		16
 
 /* Power-of-2 masks */

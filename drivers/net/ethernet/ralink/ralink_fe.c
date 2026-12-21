@@ -98,7 +98,7 @@ static void ralink_fe_dma_enable(struct ralink_fe_priv *priv)
 	const struct ralink_fe_reg_map *pdma = priv->soc->reg_map;
 	u32 val;
 
-	val = RX_DMA_EN | TX_DMA_EN | TX_WB_DDONE | priv->soc->pdma_bt_size;
+	val = RX_DMA_EN | TX_DMA_EN | priv->soc->pdma_bt_size;
 
 	if (priv->soc == &mt7620_data)
 		val |= RX_2B_OFFSET;
@@ -695,7 +695,9 @@ void ralink_fe_port_set_tx_profile(struct ralink_port *port, u8 profile)
 		struct netdev_queue *txq = netdev_get_tx_queue(ndev, qid);
 		struct ralink_fe_tx_ring *ring;
 
-		ring = &priv->tx_ring[ralink_port_tx_ring(port, qid)];
+		q = ralink_port_tx_ring(port, qid);
+		ring = &priv->tx_ring[q];
+
 		if (ralink_fe_tx_avail(ring) >= RALINK_FE_TX_WAKE_THRESH)
 			netif_tx_wake_queue(txq);
 		else
@@ -922,11 +924,15 @@ ralink_fe_tx_xmit_sg(struct ralink_port *port,
 	ring->buf[last_didx].tx_owner = owner;
 	dma_wmb();
 
-	for (i = 0; i < needed_desc; i++) {
+	/* Publish in reverse order */
+	for (i = needed_desc - 1; i > 0; i--) {
 		u16 didx = (first_desc + i) & ring->mask;
 
-	WRITE_ONCE(ring->desc[didx].info2, info2[i]);
+		WRITE_ONCE(ring->desc[didx].info2, info2[i]);
 	}
+	dma_wmb();
+
+	WRITE_ONCE(ring->desc[first_desc].info2, info2[0]);
 
 	new_cpu = (first_desc + needed_desc) & ring->mask;
 	ring->cpu_idx = new_cpu;
@@ -1047,6 +1053,7 @@ drop:
 	ralink_fe_txq_error(priv, q);
 	if (skb)
 		dev_kfree_skb_any(skb);
+
 out:
 	if (kick)
 		writel(ring->cpu_idx, ring->cpu_idx_reg);
@@ -1951,7 +1958,7 @@ ralink_fe_tx_clean_q(struct ralink_fe_priv *priv, int q, int budget)
 
 	dma_rmb();
 
-	while (clean != dtx && pkts < budget) {
+	while (clean != dtx && clean != ring->cpu_idx && pkts < budget) {
 		struct ralink_fe_tx_desc *d = &ring->desc[clean];
 		struct sk_buff *skb;
 
@@ -2159,8 +2166,8 @@ static int ralink_fe_alloc_desc(struct ralink_fe_priv *priv)
 		err = ralink_fe_tx_tags_init(priv);
 		if (err)
 			return err;
-
-		tx_size = RALINK_FE_TX_RING_SIZE_SG;
+		/* double size to accommodate extra tx segment */
+		tx_size = min_t(unsigned int, tx_size * 2, 512);
 	}
 
 	for (q = 0; q < priv->txqs; q++) {
