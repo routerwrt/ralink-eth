@@ -707,12 +707,12 @@ int ralink_esw_tx_prepare(struct ralink_port *port, struct sk_buff **pskb,
 
 #define ESW_TX_PORT(p) { \
 	[RALINK_TX_STANDALONE] = { \
-		ESW_TXQ(p, 2, 0, 0), ESW_TXQ(p, 2, 2, 0), \
-		ESW_TXQ(p, 2, 2, 1), ESW_TXQ(p, 2, 2, 1), \
+		ESW_TXQ(p, 2, 0, 0), ESW_TXQ(p, 2, 1, 1), \
+		ESW_TXQ(p, 2, 2, 0), ESW_TXQ(p, 2, 3, 1), \
 	}, \
 	[RALINK_TX_BRIDGED] = { \
-		ESW_TXQ(p, 1, 0, 2), ESW_TXQ(p, 1, 1, 2), \
-		ESW_TXQ(p, 1, 2, 3), ESW_TXQ(p, 1, 3, 3), \
+		ESW_TXQ(p, 1, 0, 2), ESW_TXQ(p, 1, 1, 3), \
+		ESW_TXQ(p, 1, 2, 2), ESW_TXQ(p, 1, 3, 3), \
 	}, \
 }
 
