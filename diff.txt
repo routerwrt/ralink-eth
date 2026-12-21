@@ -1,0 +1,541 @@
+diff --git a/drivers/net/ethernet/ralink/ralink_esw.c b/drivers/net/ethernet/ralink/ralink_esw.c
+index a6c0540..b864c83 100644
+--- a/drivers/net/ethernet/ralink/ralink_esw.c
++++ b/drivers/net/ethernet/ralink/ralink_esw.c
+@@ -707,12 +707,12 @@ int ralink_esw_tx_prepare(struct ralink_port *port, struct sk_buff **pskb,
+ 
+ #define ESW_TX_PORT(p) { \
+ 	[RALINK_TX_STANDALONE] = { \
+-		ESW_TXQ(p, 2, 0, 0), ESW_TXQ(p, 2, 2, 0), \
+-		ESW_TXQ(p, 2, 2, 1), ESW_TXQ(p, 2, 2, 1), \
++		ESW_TXQ(p, 2, 0, 0), ESW_TXQ(p, 2, 1, 1), \
++		ESW_TXQ(p, 2, 2, 0), ESW_TXQ(p, 2, 3, 1), \
+ 	}, \
+ 	[RALINK_TX_BRIDGED] = { \
+-		ESW_TXQ(p, 1, 0, 2), ESW_TXQ(p, 1, 1, 2), \
+-		ESW_TXQ(p, 1, 2, 3), ESW_TXQ(p, 1, 3, 3), \
++		ESW_TXQ(p, 1, 0, 2), ESW_TXQ(p, 1, 1, 3), \
++		ESW_TXQ(p, 1, 2, 2), ESW_TXQ(p, 1, 3, 3), \
+ 	}, \
+ }
+ 
+diff --git a/drivers/net/ethernet/ralink/ralink_fe.c b/drivers/net/ethernet/ralink/ralink_fe.c
+index f187463..ae0aba2 100644
+--- a/drivers/net/ethernet/ralink/ralink_fe.c
++++ b/drivers/net/ethernet/ralink/ralink_fe.c
+@@ -98,7 +98,7 @@ static void ralink_fe_dma_enable(struct ralink_fe_priv *priv)
+ 	const struct ralink_fe_reg_map *pdma = priv->soc->reg_map;
+ 	u32 val;
+ 
+-	val = RX_DMA_EN | TX_DMA_EN | TX_WB_DDONE | priv->soc->pdma_bt_size;
++	val = RX_DMA_EN | TX_DMA_EN | priv->soc->pdma_bt_size;
+ 
+ 	if (priv->soc == &mt7620_data)
+ 		val |= RX_2B_OFFSET;
+@@ -111,19 +111,20 @@ void ralink_fe_port_set_queues(struct ralink_port *port, bool bridged)
+ 	struct ralink_fe_priv *priv = port->fe;
+ 	u32 reg, val, mask;
+ 
+-	if (priv->rxqs > 1) {
+-		reg = priv->soc->sdm_regs ?
+-		      priv->soc->sdm_regs->rring :
+-		      priv->soc->cdm_regs->csg_cfg;
++	if (priv->rxqs <= 1)
++		return;
+ 
+-		mask = BIT(8 + port->id);
+-		val = ralink_fe_r32(priv, reg);
+-		val = bridged ? val | mask : val & ~mask;
+-		ralink_fe_w32(priv, reg, val);
+-	}
+-}
++	reg = priv->soc->sdm_regs ?
++	      priv->soc->sdm_regs->rring :
++	      priv->soc->cdm_regs->csg_cfg;
+ 
+-static const struct dim_cq_moder ralink_rx_dim_profiles[] = {
++	mask = BIT(8 + port->id);
++	val = ralink_fe_r32(priv, reg);
++	val = bridged ? val & ~mask : val | mask;
++	ralink_fe_w32(priv, reg, val);
++}
++/* RT2880 - RTL8366 1 gbps profiles */
++static const struct dim_cq_moder ralink_1gb_rx_dim_profiles[] = {
+ 	{ .usec = 20,  .pkts = 4  },
+ 	{ .usec = 40,  .pkts = 8  },
+ 	{ .usec = 80,  .pkts = 16 },
+@@ -131,7 +132,7 @@ static const struct dim_cq_moder ralink_rx_dim_profiles[] = {
+ 	{ .usec = 320, .pkts = 32 },
+ };
+ 
+-static const struct dim_cq_moder ralink_tx_dim_profiles[] = {
++static const struct dim_cq_moder ralink_1gb_tx_dim_profiles[] = {
+ 	{ .usec = 140, .pkts = 40 },
+ 	{ .usec = 170, .pkts = 52 },
+ 	{ .usec = 200, .pkts = 64 },
+@@ -139,6 +140,23 @@ static const struct dim_cq_moder ralink_tx_dim_profiles[] = {
+ 	{ .usec = 280, .pkts = 88 },
+ };
+ 
++/* MT7628 interal ESW 100 mbps profile */
++static const struct dim_cq_moder ralink_rx_dim_profiles[] = {
++	{ .usec = 40,  .pkts = 2  },
++	{ .usec = 60,  .pkts = 4  },
++	{ .usec = 120, .pkts = 8  },
++	{ .usec = 240, .pkts = 12 },
++	{ .usec = 480, .pkts = 16 },
++};
++
++static const struct dim_cq_moder ralink_tx_dim_profiles[] = {
++	{ .usec = 140, .pkts = 8  },
++	{ .usec = 180, .pkts = 12 },
++	{ .usec = 240, .pkts = 16 },
++	{ .usec = 320, .pkts = 24 },
++	{ .usec = 400, .pkts = 32 },
++};
++
+ static void ralink_fe_dim_rx(struct work_struct *work)
+ {
+ 	struct dim *dim = container_of(work, struct dim, work);
+@@ -398,7 +416,7 @@ static void ralink_fe_vlan_put(struct ralink_fe_priv *priv, u16 ref)
+ static inline unsigned int
+ ralink_fe_tx_avail(struct ralink_fe_tx_ring *ring)
+ {
+-	return (ring->clean_idx - ring->cpu_idx - 1) & ring->mask;
++		return (ring->clean_idx - ring->cpu_idx - 1) & ring->mask;
+ }
+ 
+ static void ralink_fe_tx_ring_init(struct ralink_fe_priv *priv, int q)
+@@ -695,7 +713,9 @@ void ralink_fe_port_set_tx_profile(struct ralink_port *port, u8 profile)
+ 		struct netdev_queue *txq = netdev_get_tx_queue(ndev, qid);
+ 		struct ralink_fe_tx_ring *ring;
+ 
+-		ring = &priv->tx_ring[ralink_port_tx_ring(port, qid)];
++		q = ralink_port_tx_ring(port, qid);
++		ring = &priv->tx_ring[q];
++
+ 		if (ralink_fe_tx_avail(ring) >= RALINK_FE_TX_WAKE_THRESH)
+ 			netif_tx_wake_queue(txq);
+ 		else
+@@ -922,11 +942,15 @@ ralink_fe_tx_xmit_sg(struct ralink_port *port,
+ 	ring->buf[last_didx].tx_owner = owner;
+ 	dma_wmb();
+ 
+-	for (i = 0; i < needed_desc; i++) {
++	/* Publish in reverse order */
++	for (i = needed_desc - 1; i > 0; i--) {
+ 		u16 didx = (first_desc + i) & ring->mask;
+ 
+-	WRITE_ONCE(ring->desc[didx].info2, info2[i]);
++		WRITE_ONCE(ring->desc[didx].info2, info2[i]);
+ 	}
++	dma_wmb();
++
++	WRITE_ONCE(ring->desc[first_desc].info2, info2[0]);
+ 
+ 	new_cpu = (first_desc + needed_desc) & ring->mask;
+ 	ring->cpu_idx = new_cpu;
+@@ -1047,6 +1071,7 @@ drop:
+ 	ralink_fe_txq_error(priv, q);
+ 	if (skb)
+ 		dev_kfree_skb_any(skb);
++
+ out:
+ 	if (kick)
+ 		writel(ring->cpu_idx, ring->cpu_idx_reg);
+@@ -1180,7 +1205,9 @@ static int ralink_port_init(struct net_device *ndev)
+ 		return ret;
+ 
+ 	priv->ports[port->id] = port;
+-	priv->rx_ports[port->sp] = port;
++	WRITE_ONCE(priv->rx_ports[port->sp], port);
++
++	ralink_fe_port_set_queues(port, false);
+ 
+ 	return 0;
+ }
+@@ -1190,7 +1217,7 @@ static void ralink_port_uninit(struct net_device *ndev)
+ 	struct ralink_port *port = netdev_priv(ndev);
+ 	struct ralink_fe_priv *priv = port->fe;
+ 
+-	priv->rx_ports[port->sp] = NULL;
++	WRITE_ONCE(priv->rx_ports[port->sp], NULL);
+ 	priv->ports[port->id] = NULL;
+ 
+ 	ralink_port_phylink_cleanup(port);
+@@ -1949,7 +1976,7 @@ ralink_fe_tx_clean_q(struct ralink_fe_priv *priv, int q, int budget)
+ 
+ 	dma_rmb();
+ 
+-	while (clean != dtx && pkts < budget) {
++	while (clean != dtx && clean != ring->cpu_idx && pkts < budget) {
+ 		struct ralink_fe_tx_desc *d = &ring->desc[clean];
+ 		struct sk_buff *skb;
+ 
+@@ -2157,8 +2184,8 @@ static int ralink_fe_alloc_desc(struct ralink_fe_priv *priv)
+ 		err = ralink_fe_tx_tags_init(priv);
+ 		if (err)
+ 			return err;
+-
+-		tx_size = RALINK_FE_TX_RING_SIZE_SG;
++		/* double size to accommodate extra tx segment */
++		tx_size = min_t(unsigned int, tx_size * 2, 512);
+ 	}
+ 
+ 	for (q = 0; q < priv->txqs; q++) {
+@@ -2307,21 +2334,24 @@ static void ralink_fe_sdm_init(struct ralink_fe_priv *priv)
+ 	val = ralink_fe_r32(priv, sdm->con);
+ 
+ 	/* Source-port-based RX ring selection. */
+-	val |= SDM_PORT_MAP;
++	val |= SDM_PORT_MAP | SDM_TCI_81xx;
+ 
+ 	/*
+ 	 * Report checksum errors in the RX descriptor instead of
+ 	 * dropping the packet in SDM.
+ 	 */
+ 	val &= ~(SDM_UDPCS | SDM_TCPCS | SDM_IPCS);
+-
++	/*
++	 * Make sure SDM FC is OFF! TX0 might increase DTX+1 without
++	 * checking the DMA ownership bit DDONE !
++	 */
++	val &= ~SDM_PDMA_FC;
+ 	ralink_fe_w32(priv, sdm->con, val);
++	/* Disable SDM TX flow-control mapping. */
++	ralink_fe_w32(priv, sdm->tring, 0);
+ 
+ 	/* Initially direct all source ports to RX ring 0. */
+ 	ralink_fe_w32(priv, sdm->rring, 0);
+-
+-	/* Disable SDM TX flow-control mapping. */
+-	ralink_fe_w32(priv, sdm->tring, 0);
+ }
+ 
+ #if IS_ENABLED(CONFIG_RALINK_FE_PPE)
+@@ -2836,7 +2866,7 @@ static const struct ralink_gdma_regs mt7620_gdma2_regs = {
+ 	/* no sch_cfg */
+ };
+ 
+-static const struct ralink_sdm_regs sdm_v1_regs = {
++static const struct ralink_sdm_regs sdm_regs = {
+ 	.con    = 0x0c00,
+ 	.rring    = 0x0c04,
+ 	.tring    = 0x0c08,
+@@ -2949,7 +2979,7 @@ static const struct ralink_fe_soc_data rt5350_data = {
+ 
+ 	.pdma_sched = RALINK_PDMA_SCHED_WRR,
+ 	.pdma_sched_regs = &pdmav2_sched_regs,
+-	.sdm_regs = &sdm_v1_regs,
++	.sdm_regs = &sdm_regs,
+ 
+ 	.txqs = 4,
+ 	.rxqs = 2,
+@@ -3013,7 +3043,7 @@ static const struct ralink_fe_soc_data mt76x8_data = {
+ 
+ 	.pdma_sched = RALINK_PDMA_SCHED_WRR,
+ 	.pdma_sched_regs = &pdmav2_sched_regs,
+-	.sdm_regs = &sdm_v1_regs,
++	.sdm_regs = &sdm_regs,
+ 
+ 	.txqs = 4,
+ 	.rxqs = 2,
+diff --git a/drivers/net/ethernet/ralink/ralink_fe.h b/drivers/net/ethernet/ralink/ralink_fe.h
+index 08e7d67..de3e6bc 100644
+--- a/drivers/net/ethernet/ralink/ralink_fe.h
++++ b/drivers/net/ethernet/ralink/ralink_fe.h
+@@ -10,12 +10,11 @@
+ 
+ /* --- configurable --- */
+ #define RALINK_FE_TX_RING_SIZE		128
+-#define RALINK_FE_TX_RING_SIZE_SG	256
+ #define RALINK_FE_RX_RING_SIZE		256
+ 
+ #define RALINK_FE_NAPI_RX		64
+ #define RALINK_FE_NAPI_TX		64
+-#define RALINK_FE_TX_POLL_QUANTUM	8
++#define RALINK_FE_TX_POLL_QUANTUM	16
+ 
+ #define RALINK_FE_TX_STOP_RESERVE	\
+ 	max_t(unsigned int, 16, DIV_ROUND_UP(MAX_SKB_FRAGS + 3, 2))
+@@ -23,7 +22,7 @@
+ 
+ #define RALINK_MAX_PORTS		8
+ #define RALINK_MAX_TX_RINGS		4
+-#define RALINK_MAX_TX_QUEUES		8
++#define RALINK_MAX_TX_QUEUES		4
+ #define RALINK_FE_VLAN_SLOTS		16
+ 
+ /* Power-of-2 masks */
+@@ -141,45 +140,47 @@ static const u32 rx_rst[] = {
+ #define FE_US_CYC_CNT_MASK		GENMASK(15, 8)
+ #define FE_US_CYC_CNT_SET(v)		FIELD_PREP(FE_US_CYC_CNT_MASK, (v))
+ 
+-#define SDM_PORT_MAP        BIT(22)
+-#define SDM_UDPCS        BIT(18)
+-#define SDM_TCPCS        BIT(17)
+-#define SDM_IPCS        BIT(16)
++#define SDM_PDMA_FC			BIT(23)
++#define SDM_PORT_MAP			BIT(22)
++#define SDM_TCI_81xx			BIT(20)
++#define SDM_UDPCS			BIT(18)
++#define SDM_TCPCS			BIT(17)
++#define SDM_IPCS			BIT(16)
+ 
+ /* GDM */
+-#define GDM_TCI_81XX		BIT(24)
+-#define GDM_ICS_EN		BIT(22)
+-#define GDM_TCS_EN		BIT(21)
+-#define GDM_UCS_EN		BIT(20)
++#define GDM_TCI_81XX			BIT(24)
++#define GDM_ICS_EN			BIT(22)
++#define GDM_TCS_EN			BIT(21)
++#define GDM_UCS_EN			BIT(20)
+ 
+-#define GDM_SHPR_EN        BIT(24)
++#define GDM_SHPR_EN			BIT(24)
+ 
+-#define FE_COS_MAP        0x00d8
+-#define FE_COS_PORT_PRI_EN    BIT(31)
+-#define FE_COS_EXT_SW_EN    BIT(30)
+-#define FE_COS_PORT_QUEUE(p, q)    ((u32)(q) << (16 + (p) * 2))
++#define FE_COS_MAP			0x00d8
++#define FE_COS_PORT_PRI_EN		BIT(31)
++#define FE_COS_EXT_SW_EN		BIT(30)
++#define FE_COS_PORT_QUEUE(p, q)		((u32)(q) << (16 + (p) * 2))
+ 
+ /* MT7620 GSW <-> PDMA flow control */
+-#define FE_G2P_FC		0x0018
+-#define FE_P2G_FC		0x001c
++#define FE_G2P_FC			0x0018
++#define FE_P2G_FC			0x001c
+ 
+ /* PSE */
+-#define FE_RST_GL		0x0004
+-#define FE_RST_PSE		BIT(0)
++#define FE_RST_GL			0x0004
++#define FE_RST_PSE			BIT(0)
+ 
+-#define PSE_FQFC_CFG		0x0500
+-#define PSE_IQ_CFG		0x0504
+-#define PSE_QUE_STA		0x0508
++#define PSE_FQFC_CFG			0x0500
++#define PSE_IQ_CFG			0x0504
++#define PSE_QUE_STA			0x0508
+ 
+ /* CDM_CSG_CFG */
+-#define CDM_CSG_CFG		0x0400
+-#define CDM_CSG_CFG_INS_VLAN_MASK    GENMASK(31, 16)
+-#define CDM_CSG_CFG_SP_RING_MASK    GENMASK(15, 8)
+-#define CDM_CSG_CFG_SP_RING(port)    BIT(8 + (port))
++#define CDM_CSG_CFG			0x0400
++#define CDM_CSG_CFG_INS_VLAN_MASK	GENMASK(31, 16)
++#define CDM_CSG_CFG_SP_RING_MASK	GENMASK(15, 8)
++#define CDM_CSG_CFG_SP_RING(port)	BIT(8 + (port))
+ 
+-#define CDM_ICS_GEN_EN            BIT(2)
+-#define CDM_UCS_GEN_EN            BIT(1)
+-#define CDM_TCS_GEN_EN            BIT(0)
++#define CDM_ICS_GEN_EN			BIT(2)
++#define CDM_UCS_GEN_EN			BIT(1)
++#define CDM_TCS_GEN_EN			BIT(0)
+ 
+ /* ---- descriptors ---- */
+ struct ralink_fe_tx_desc {
+@@ -189,34 +190,34 @@ struct ralink_fe_tx_desc {
+ 	u32 info4; /* reserved (kept 0 for cross-SoC compatibility) */
+ };
+ 
+-#define TX2_DMA_SDL1_MASK    GENMASK(13, 0)
+-#define TX2_DMA_LS1        BIT(14)
+-#define TX2_DMA_SDL0_MASK    GENMASK(29, 16)
+-#define TX2_DMA_LS0        BIT(30)
+-#define TX2_DMA_DONE        BIT(31)
++#define TX2_DMA_SDL1_MASK		GENMASK(13, 0)
++#define TX2_DMA_LS1			BIT(14)
++#define TX2_DMA_SDL0_MASK		GENMASK(29, 16)
++#define TX2_DMA_LS0			BIT(30)
++#define TX2_DMA_DONE			BIT(31)
+ 
+-#define TX2_DMA_SDL1(_x)    FIELD_PREP(TX2_DMA_SDL1_MASK, (_x))
+-#define TX2_DMA_SDL0(_x)    FIELD_PREP(TX2_DMA_SDL0_MASK, (_x))
+-#define TX2_DMA_SDL1_GET(_x)    FIELD_GET(TX2_DMA_SDL1_MASK, (_x))
+-#define TX2_DMA_SDL0_GET(_x)    FIELD_GET(TX2_DMA_SDL0_MASK, (_x))
++#define TX2_DMA_SDL1(_x)		FIELD_PREP(TX2_DMA_SDL1_MASK, (_x))
++#define TX2_DMA_SDL0(_x)		FIELD_PREP(TX2_DMA_SDL0_MASK, (_x))
++#define TX2_DMA_SDL1_GET(_x)		FIELD_GET(TX2_DMA_SDL1_MASK, (_x))
++#define TX2_DMA_SDL0_GET(_x)		FIELD_GET(TX2_DMA_SDL0_MASK, (_x))
+ 
+-#define TX4_DMA_ICO        BIT(31)
+-#define TX4_DMA_UCO        BIT(30)
+-#define TX4_DMA_TCO        BIT(29)
+-#define TX4_DMA_TSO        BIT(28)
++#define TX4_DMA_ICO			BIT(31)
++#define TX4_DMA_UCO			BIT(30)
++#define TX4_DMA_TCO			BIT(29)
++#define TX4_DMA_TSO			BIT(28)
+ 
+-#define TX4_DMA_PN_MASK        GENMASK(26, 24)
+-#define TX4_DMA_QN_MASK        GENMASK(18, 16)
++#define TX4_DMA_PN_MASK			GENMASK(26, 24)
++#define TX4_DMA_QN_MASK			GENMASK(18, 16)
+ 
+-#define TX4_DMA_INSV        BIT(7)
+-#define TX4_DMA_VPRI        GENMASK(6, 4)
+-#define TX4_DMA_VIDX        GENMASK(3, 0)
++#define TX4_DMA_INSV			BIT(7)
++#define TX4_DMA_VPRI			GENMASK(6, 4)
++#define TX4_DMA_VIDX			GENMASK(3, 0)
+ 
+-#define TX4_DMA_PN(_x)        FIELD_PREP(TX4_DMA_PN_MASK, (_x))
+-#define TX4_DMA_QN(_x)        FIELD_PREP(TX4_DMA_QN_MASK, (_x))
++#define TX4_DMA_PN(_x)			FIELD_PREP(TX4_DMA_PN_MASK, (_x))
++#define TX4_DMA_QN(_x)			FIELD_PREP(TX4_DMA_QN_MASK, (_x))
+ 
+-#define MT7620_FP_BMAP        GENMASK(27, 20)
+-#define TX4_DMA_FP(_x)        FIELD_PREP(MT7620_FP_BMAP, (_x))
++#define MT7620_FP_BMAP			GENMASK(27, 20)
++#define TX4_DMA_FP(_x)			FIELD_PREP(MT7620_FP_BMAP, (_x))
+ 
+ struct ralink_fe_rx_desc {
+ 	u32 info1; /* addr */
+@@ -225,62 +226,62 @@ struct ralink_fe_rx_desc {
+ 	u32 info4; /* checksum flags etc. */
+ };
+ 
+-#define RX2_DMA_SDL1_MASK    GENMASK(13, 0)
+-#define RX2_DMA_SDL0_MASK    GENMASK(29, 16)
+-#define RX2_DMA_LS0        BIT(30)
+-#define RX2_DMA_DONE        BIT(31)
++#define RX2_DMA_SDL1_MASK		GENMASK(13, 0)
++#define RX2_DMA_SDL0_MASK		GENMASK(29, 16)
++#define RX2_DMA_LS0			BIT(30)
++#define RX2_DMA_DONE			BIT(31)
+ 
+-#define RX2_DMA_SDL1(_x)    FIELD_PREP(RX2_DMA_SDL1_MASK, (_x))
+-#define RX2_DMA_SDL0(_x)    FIELD_PREP(RX2_DMA_SDL0_MASK, (_x))
+-#define RX2_DMA_SDL1_GET(_x)    FIELD_GET(RX2_DMA_SDL1_MASK, (_x))
+-#define RX2_DMA_SDL0_GET(_x)    FIELD_GET(RX2_DMA_SDL0_MASK, (_x))
++#define RX2_DMA_SDL1(_x)		FIELD_PREP(RX2_DMA_SDL1_MASK, (_x))
++#define RX2_DMA_SDL0(_x)		FIELD_PREP(RX2_DMA_SDL0_MASK, (_x))
++#define RX2_DMA_SDL1_GET(_x)		FIELD_GET(RX2_DMA_SDL1_MASK, (_x))
++#define RX2_DMA_SDL0_GET(_x)		FIELD_GET(RX2_DMA_SDL0_MASK, (_x))
+ 
+ /*
+  * RX4_V1_L4FVLD means the L4 checksum result is valid for this packet
+  * (IPv4, no fragments, TCP/UDP). RX4_V1_L4F indicates checksum failure.
+  */
+-#define RX4_V1_IPFVLD        BIT(31)
+-#define RX4_V1_L4FVLD        BIT(30)
+-#define RX4_V1_IPF        BIT(29)
+-#define RX4_V1_L4F        BIT(28)
+-#define RX4_V1_AIS        BIT(27)
+-#define RX4_V1_SP_MASK        GENMASK(26, 24)
+-#define RX4_V1_AI_MASK        GENMASK(23, 16)
+-#define RX4_V1_FVLD        BIT(14)
+-#define RX4_V1_FOE_ENTRY    GENMASK(13, 0)
+-
+-#define RX4_V1_SP_GET(_x)    FIELD_GET(RX4_V1_SP_MASK, (_x))
+-#define RX4_V1_AI_GET(_x)    FIELD_GET(RX4_V1_AI_MASK, (_x))
+-#define RX4_V1_FOE_GET(_x)    FIELD_GET(RX4_V1_FOE_ENTRY, (_x))
+-
+-#define RX4_V2_PKT_INFO        GENMASK(27, 22)
+-#define RX4_V2_PKT_IPV6        BIT(27)
+-#define RX4_V2_PKT_IPV4        BIT(26)
+-#define RX4_V2_PKT_IP_ERR    BIT(25)
+-#define RX4_V2_PKT_TCP_ACK    BIT(24)
+-#define RX4_V2_PKT_L4_VALID    BIT(23)
+-#define RX4_V2_PKT_L4_ERR    BIT(22)
++#define RX4_V1_IPFVLD			BIT(31)
++#define RX4_V1_L4FVLD			BIT(30)
++#define RX4_V1_IPF			BIT(29)
++#define RX4_V1_L4F			BIT(28)
++#define RX4_V1_AIS			BIT(27)
++#define RX4_V1_SP_MASK			GENMASK(26, 24)
++#define RX4_V1_AI_MASK			GENMASK(23, 16)
++#define RX4_V1_FVLD			BIT(14)
++#define RX4_V1_FOE_ENTRY		GENMASK(13, 0)
++
++#define RX4_V1_SP_GET(_x)		FIELD_GET(RX4_V1_SP_MASK, (_x))
++#define RX4_V1_AI_GET(_x)		FIELD_GET(RX4_V1_AI_MASK, (_x))
++#define RX4_V1_FOE_GET(_x)		FIELD_GET(RX4_V1_FOE_ENTRY, (_x))
++
++#define RX4_V2_PKT_INFO			GENMASK(27, 22)
++#define RX4_V2_PKT_IPV6			BIT(27)
++#define RX4_V2_PKT_IPV4			BIT(26)
++#define RX4_V2_PKT_IP_ERR		BIT(25)
++#define RX4_V2_PKT_TCP_ACK		BIT(24)
++#define RX4_V2_PKT_L4_VALID		BIT(23)
++#define RX4_V2_PKT_L4_ERR		BIT(22)
+ /*
+  * When SP == 6, bits 26:22 may instead carry the user-defined field.
+  */
+-#define RX4_V2_UDF        GENMASK(26, 22)
+-#define RX4_V2_SP        GENMASK(21, 19)
+-#define RX4_V2_PPE_CPU_REASON    GENMASK(18, 14)
+-#define RX4_V2_PPE_ENTRY    GENMASK(13, 0)
++#define RX4_V2_UDF			GENMASK(26, 22)
++#define RX4_V2_SP			GENMASK(21, 19)
++#define RX4_V2_PPE_CPU_REASON		GENMASK(18, 14)
++#define RX4_V2_PPE_ENTRY		GENMASK(13, 0)
+ 
+-#define RX4_V2_PPE_ENTRY_INVALID    0x3fff
++#define RX4_V2_PPE_ENTRY_INVALID	0x3fff
+ 
+-#define RX4_V2_SP_GET(_x)    FIELD_GET(RX4_V2_SP, (_x))
+-#define RX4_V2_REASON_GET(_x)    FIELD_GET(RX4_V2_PPE_CPU_REASON, (_x))
+-#define RX4_V2_FOE_GET(_x)    FIELD_GET(RX4_V2_PPE_ENTRY, (_x))
++#define RX4_V2_SP_GET(_x)		FIELD_GET(RX4_V2_SP, (_x))
++#define RX4_V2_REASON_GET(_x)		FIELD_GET(RX4_V2_PPE_CPU_REASON, (_x))
++#define RX4_V2_FOE_GET(_x)		FIELD_GET(RX4_V2_PPE_ENTRY, (_x))
+ 
+ 
+ /* ---- private ---- */
+-#define RALINK_FE_TX_MAP0_PAGE  BIT(0)
+-#define RALINK_FE_TX_MAP1_PAGE  BIT(1)
++#define RALINK_FE_TX_MAP0_PAGE		BIT(0)
++#define RALINK_FE_TX_MAP1_PAGE		BIT(1)
+ /* The first descriptor borrows both addresses; the suffix owns the head map. */
+-#define RALINK_FE_TX_MAP_TAG_FIRST BIT(2)
+-#define RALINK_FE_TX_MAP_TAG_TAIL  BIT(3)
++#define RALINK_FE_TX_MAP_TAG_FIRST	BIT(2)
++#define RALINK_FE_TX_MAP_TAG_TAIL	BIT(3)
+ 
+ enum ralink_tx4_port {
+ 	RALINK_TX4_NONE = 0,
+diff --git a/drivers/net/ethernet/ralink/ralink_fe_tc.c b/drivers/net/ethernet/ralink/ralink_fe_tc.c
+index 17f8a7d..154f36b 100644
+--- a/drivers/net/ethernet/ralink/ralink_fe_tc.c
++++ b/drivers/net/ethernet/ralink/ralink_fe_tc.c
+@@ -357,8 +357,10 @@ static int ralink_fe_set_rate(struct ralink_port *port, bool ingress,
+ {
+ 	if (port->fe->esw)
+ 		return ralink_esw_set_rate(port, ingress, rate, burst);
++
+ 	if (port->fe->gsw)
+ 		return ralink_gsw_set_rate(port, ingress, rate, burst);
++
+ 	return -EOPNOTSUPP;
+ }
+ 
+@@ -370,6 +372,7 @@ static int ralink_fe_matchall(struct ralink_port *port,
+ 
+ 	if (!ralink_fe_rate_supported(port))
+ 		return -EOPNOTSUPP;
++
+ 	if (cls->command == TC_CLSMATCHALL_DESTROY) {
+ 		if (!port->police_active || port->police_cookie != cls->cookie)
+ 			return -ENOENT;
+diff --git a/drivers/net/ethernet/ralink/ralink_gsw.h b/drivers/net/ethernet/ralink/ralink_gsw.h
+index fd52b12..5251aa5 100644
+--- a/drivers/net/ethernet/ralink/ralink_gsw.h
++++ b/drivers/net/ethernet/ralink/ralink_gsw.h
+@@ -357,7 +357,7 @@ struct ralink_gsw_port {
+ struct ralink_acl_v2_state;
+ 
+ struct ralink_gsw {
+-	struct ralink_acl_v2_state		*acl_v2;
++	struct ralink_acl_v2_state	*acl_v2;
+ 	struct ralink_gsw_switchdev	*swdev;
+ 	struct device			*dev;
+ 	void __iomem			*base;

@@ -357,7 +357,7 @@ struct ralink_gsw_port {
 struct ralink_acl_v2_state;
 
 struct ralink_gsw {
-	struct ralink_acl_v2_state		*acl_v2;
+	struct ralink_acl_v2_state	*acl_v2;
 	struct ralink_gsw_switchdev	*swdev;
 	struct device			*dev;
 	void __iomem			*base;

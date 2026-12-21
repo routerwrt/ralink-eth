@@ -131,12 +131,30 @@ static const struct dim_cq_moder ralink_1gb_rx_dim_profiles[] = {
 	{ .usec = 320, .pkts = 32 },
 };
 
-static const struct dim_cq_moder ralink_tx_dim_profiles[] = {
+static const struct dim_cq_moder ralink_1gb_tx_dim_profiles[] = {
 	{ .usec = 140, .pkts = 40 },
 	{ .usec = 170, .pkts = 52 },
 	{ .usec = 200, .pkts = 64 },
 	{ .usec = 240, .pkts = 76 },
 	{ .usec = 280, .pkts = 88 },
+};
+*/
+
+/* MT7628 interal ESW 100 mbps profile */
+static const struct dim_cq_moder ralink_rx_dim_profiles[] = {
+	{ .usec = 40,  .pkts = 2  },
+	{ .usec = 60,  .pkts = 4  },
+	{ .usec = 120, .pkts = 8  },
+	{ .usec = 240, .pkts = 12 },
+	{ .usec = 480, .pkts = 16 },
+};
+
+static const struct dim_cq_moder ralink_tx_dim_profiles[] = {
+	{ .usec = 140, .pkts = 8  },
+	{ .usec = 180, .pkts = 12 },
+	{ .usec = 240, .pkts = 16 },
+	{ .usec = 320, .pkts = 24 },
+	{ .usec = 400, .pkts = 32 },
 };
 
 static void ralink_fe_dim_rx(struct work_struct *work)
@@ -1199,7 +1217,7 @@ static void ralink_port_uninit(struct net_device *ndev)
 	struct ralink_port *port = netdev_priv(ndev);
 	struct ralink_fe_priv *priv = port->fe;
 
-	priv->rx_ports[port->sp] = NULL;
+	WRITE_ONCE(priv->rx_ports[port->sp], NULL);
 	priv->ports[port->id] = NULL;
 
 	ralink_port_phylink_cleanup(port);

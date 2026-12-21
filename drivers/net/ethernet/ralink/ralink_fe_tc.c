@@ -357,8 +357,10 @@ static int ralink_fe_set_rate(struct ralink_port *port, bool ingress,
 {
 	if (port->fe->esw)
 		return ralink_esw_set_rate(port, ingress, rate, burst);
+
 	if (port->fe->gsw)
 		return ralink_gsw_set_rate(port, ingress, rate, burst);
+
 	return -EOPNOTSUPP;
 }
 
@@ -370,6 +372,7 @@ static int ralink_fe_matchall(struct ralink_port *port,
 
 	if (!ralink_fe_rate_supported(port))
 		return -EOPNOTSUPP;
+
 	if (cls->command == TC_CLSMATCHALL_DESTROY) {
 		if (!port->police_active || port->police_cookie != cls->cookie)
 			return -ENOENT;
