@@ -14,7 +14,6 @@
 
 #define RALINK_FE_NAPI_RX		64
 #define RALINK_FE_NAPI_TX		64
-#define RALINK_FE_TX_POLL_QUANTUM	16
 
 #define RALINK_FE_TX_STOP_RESERVE	\
 	max_t(unsigned int, 16, DIV_ROUND_UP(MAX_SKB_FRAGS + 3, 2))
@@ -560,7 +559,8 @@ struct ralink_fe_priv {
 
 	struct ralink_tx_completed
 			tx_completed[RALINK_MAX_PORTS][RALINK_MAX_TX_QUEUES];
-	struct ralink_fe_dim_state	dim;
+
+	u32				dly_int_cfg;
 	struct ralink_port		*rx_ports[RALINK_MAX_PORTS];
 	u32				msg_enable;
 };

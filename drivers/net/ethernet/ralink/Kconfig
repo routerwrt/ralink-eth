@@ -16,7 +16,6 @@ config NET_RALINK
 	tristate "Ralink Ethernet driver"
 	select PAGE_POOL
 	select PHYLINK
-	select DIMLIB
 	help
 	  This driver supports the Ethernet Frame Engine and integrated
 	  switches found in the Ralink RT2880, RT305x, RT3883 and RT5350,
