@@ -705,26 +705,33 @@ int ralink_esw_tx_prepare(struct ralink_port *port, struct sk_buff **pskb,
 	.ring = (r), \
 }
 
-#define ESW_TX_PORT(p) { \
+#define ESW_TX_PORT(p, s0, s1, b0, b1) { \
 	[RALINK_TX_STANDALONE] = { \
-		ESW_TXQ(p, 2, 0, 0), ESW_TXQ(p, 2, 1, 1), \
-		ESW_TXQ(p, 2, 2, 0), ESW_TXQ(p, 2, 3, 1), \
+		ESW_TXQ(p, 2, 0, s0), ESW_TXQ(p, 2, 1, s1), \
+		ESW_TXQ(p, 2, 2, s0), ESW_TXQ(p, 2, 3, s1), \
 	}, \
 	[RALINK_TX_BRIDGED] = { \
-		ESW_TXQ(p, 1, 0, 2), ESW_TXQ(p, 1, 1, 3), \
-		ESW_TXQ(p, 1, 2, 2), ESW_TXQ(p, 1, 3, 3), \
+		ESW_TXQ(p, 1, 0, b0), ESW_TXQ(p, 1, 1, b1), \
+		ESW_TXQ(p, 1, 2, b0), ESW_TXQ(p, 1, 3, b1), \
 	}, \
 }
 
+#define ESW_TX_PORTS(s0, s1, b0, b1) { \
+	ESW_TX_PORT(0, s0, s1, b0, b1), \
+	ESW_TX_PORT(1, s0, s1, b0, b1), \
+	ESW_TX_PORT(2, s0, s1, b0, b1), \
+	ESW_TX_PORT(3, s0, s1, b0, b1), \
+	ESW_TX_PORT(4, s0, s1, b0, b1), \
+	ESW_TX_PORT(5, s0, s1, b0, b1), \
+}
+
+/* TX ring profiles indexed by ilog2(txqs). */
 static const struct ralink_tx_queue
-ralink_esw_tx_profiles[RALINK_ESW_CPU_PORT][RALINK_TX_PROFILES]
-		      [RALINK_MAX_TX_QUEUES] = {
-	ESW_TX_PORT(0),
-	ESW_TX_PORT(1),
-	ESW_TX_PORT(2),
-	ESW_TX_PORT(3),
-	ESW_TX_PORT(4),
-	ESW_TX_PORT(5),
+ralink_esw_tx_profiles[3][RALINK_ESW_CPU_PORT]
+		      [RALINK_TX_PROFILES][RALINK_MAX_TX_QUEUES] = {
+	[0] = ESW_TX_PORTS(0, 0, 0, 0),
+	[1] = ESW_TX_PORTS(0, 0, 1, 1),
+	[2] = ESW_TX_PORTS(0, 1, 2, 3),
 };
 
 /* A transparent P5 conduit is a normal Ethernet netdev, not a switch port. */
@@ -792,6 +799,7 @@ static int ralink_esw_add_port(struct ralink_fe_priv *priv,
 	struct net_device *ndev;
 	struct ralink_port *port;
 	const char *label;
+	u32 profile = ilog2(priv->txqs);
 
 	ndev = ralink_fe_alloc_port(priv, np, id,
 				   esw->passthrough ? 1 : priv->txqs);
@@ -806,14 +814,17 @@ static int ralink_esw_add_port(struct ralink_fe_priv *priv,
 			port->interface == PHY_INTERFACE_MODE_GMII;
 
 	if (esw->passthrough) {
-		port->tx_profiles[RALINK_TX_STANDALONE] = ralink_esw_passthrough_txq;
-		port->tx_profiles[RALINK_TX_BRIDGED] = ralink_esw_passthrough_txq;
+		port->tx_profiles[RALINK_TX_STANDALONE] =
+			ralink_esw_passthrough_txq;
+		port->tx_profiles[RALINK_TX_BRIDGED] =
+			ralink_esw_passthrough_txq;
 	} else {
 		port->tx_profiles[RALINK_TX_STANDALONE] =
-				ralink_esw_tx_profiles[id][RALINK_TX_STANDALONE];
+			ralink_esw_tx_profiles[profile][id][RALINK_TX_STANDALONE];
 		port->tx_profiles[RALINK_TX_BRIDGED] =
-				ralink_esw_tx_profiles[id][RALINK_TX_BRIDGED];
+			ralink_esw_tx_profiles[profile][id][RALINK_TX_BRIDGED];
 	}
+
 	port->tx_profile = RALINK_TX_STANDALONE;
 
 	config = &port->phylink_config;

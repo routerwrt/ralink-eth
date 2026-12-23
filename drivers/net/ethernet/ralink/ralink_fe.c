@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Ralink Frame Engine driver
+ * Unified Ralink/MediaTek Ethernet and switchdev driver
+ *
  * Copyright (c) 2026 Richard van Schagen <richard@routerwrt.org>
  */
 
@@ -2770,7 +2771,7 @@ static const struct ralink_fe_soc_data rt2880_data = {
 
 	.init = ralink_gmac_init,
 	.num_gmacs = 1,
-	.txqs = 1,
+	.txqs = 2,
 	.rxqs = 1,
 
 	.tx4_port = RALINK_TX4_PNQN,
@@ -2802,7 +2803,7 @@ static const struct ralink_fe_soc_data rt305x_data = {
 	.gdma1_regs = &gdma1_v1_regs,
 	.gdma2_regs = &gdma2_v1_regs,
 
-	.txqs = 4,
+	.txqs = 2,
 	.rxqs = 1,
 
 	.tx4_port = RALINK_TX4_PNQN,
@@ -2971,5 +2972,5 @@ static struct platform_driver ralink_fe_driver = {
 module_platform_driver(ralink_fe_driver);
 
 MODULE_AUTHOR("Richard van Schagen <richard@routerwrt.org>");
-MODULE_DESCRIPTION("NIC driver for the Ralink/MediaTek FE");
+MODULE_DESCRIPTION("Unified Ralink/MediaTek Ethernet and switchdev driver");
 MODULE_LICENSE("GPL");

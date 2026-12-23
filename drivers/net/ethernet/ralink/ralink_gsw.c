@@ -798,8 +798,8 @@ enum ralink_gsw_tx_profile {
 #define GSW_TX_PORT(p) { \
 	[GSW_TX_ONE] = GSW_TX_PROFILE(p, 0, 0, 0, 0), \
 	[GSW_TX_TWO_BRIDGED] = GSW_TX_PROFILE(p, 1, 1, 1, 1), \
-	[GSW_TX_FOUR_STANDALONE] = GSW_TX_PROFILE(p, 0, 0, 1, 1), \
-	[GSW_TX_FOUR_BRIDGED] = GSW_TX_PROFILE(p, 2, 2, 3, 3), \
+	[GSW_TX_FOUR_STANDALONE] = GSW_TX_PROFILE(p, 0, 1, 0, 1), \
+	[GSW_TX_FOUR_BRIDGED] = GSW_TX_PROFILE(p, 2, 3, 2, 3), \
 }
 
 static const struct ralink_tx_queue
