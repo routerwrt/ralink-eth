@@ -2,7 +2,6 @@
 #ifndef __RALINK_FE_H
 #define __RALINK_FE_H
 
-#include <linux/dim.h>
 #include <linux/mutex.h>
 #include <linux/netdevice.h>
 #include <linux/phylink.h>
@@ -446,21 +445,6 @@ struct ralink_fe_rx_ring {
 	struct ralink_fe_rx_stats    rstats;
 
 	struct ralink_fe_rx_buf        buf[RALINK_FE_RX_RING_SIZE];
-};
-
-struct ralink_fe_dim {
-	struct dim core;
-	u16 events;
-	u64 packets;
-	u64 bytes;
-};
-
-struct ralink_fe_dim_state {
-	struct ralink_fe_dim rx;
-	struct ralink_fe_dim tx;
-
-	spinlock_t lock;
-	u32 dly_int_cfg;
 };
 
 struct ralink_tx_completed {
