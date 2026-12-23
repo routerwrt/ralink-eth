@@ -24,6 +24,14 @@ config NET_RALINK
 	  To compile this driver as a module, choose M here.
 	  The module will be called ralink-eth.
 
+config RALINK_FE_DMA_STATS
+	bool "Ralink PDMA ring statistics"
+	depends on RALINK_FE
+	default n
+	help
+	  Collect and expose per-ring PDMA statistics through ethtool.
+	  Useful for driver debugging and performance analysis.
+
 config RALINK_FE_ESW
 	bool "Ralink embedded switch (ESW) support"
 	depends on NET_RALINK

@@ -12,7 +12,7 @@ static void ralink_fe_get_drvinfo(struct net_device *ndev,
 {
 	struct ralink_port *port = netdev_priv(ndev);
 
-	strscpy(info->driver, "ralink-fe");
+	strscpy(info->driver, "ralink-eth");
 	strscpy(info->bus_info, dev_name(port->fe->dev));
 }
 
@@ -41,24 +41,11 @@ static void ralink_fe_get_ringparam(struct net_device *ndev,
 	ring->tx_pending = RALINK_FE_TX_RING_SIZE;
 }
 
-static int ralink_fe_get_sset_count(struct net_device *ndev, int sset)
-{
-	struct ralink_fe_priv *priv = ralink_fe_netdev_priv(ndev);
-
-	if (sset != ETH_SS_STATS)
-		return -EOPNOTSUPP;
-
-	return priv->txqs * 5 + priv->rxqs * 4;
-}
-
 static void
-ralink_fe_get_strings(struct net_device *ndev, u32 sset, u8 *data)
+ralink_fe_get_pdma_strings(struct net_device *ndev, u8 *data)
 {
 	struct ralink_fe_priv *priv = ralink_fe_netdev_priv(ndev);
 	unsigned int q;
-
-	if (sset != ETH_SS_STATS)
-		return;
 
 	for (q = 0; q < priv->txqs; q++) {
 		ethtool_sprintf(&data, "pdma_tx_queue_%u_packets", q);
@@ -76,8 +63,8 @@ ralink_fe_get_strings(struct net_device *ndev, u32 sset, u8 *data)
 	}
 }
 
-static void ralink_fe_get_ethtool_stats(struct net_device *ndev,
-			struct ethtool_stats *stats, u64 *data)
+static void ralink_fe_get_pdma_stats(struct net_device *ndev,
+				     u64 *data)
 {
 	struct ralink_fe_priv *priv = ralink_fe_netdev_priv(ndev);
 	unsigned int q, i = 0;
@@ -121,6 +108,57 @@ static void ralink_fe_get_ethtool_stats(struct net_device *ndev,
 		data[i++] = dropped;
 		data[i++] = READ_ONCE(rstats->refill_fail);
 	}
+}
+
+static int ralink_fe_get_sset_count(struct net_device *ndev, int sset)
+{
+	struct ralink_port *port = netdev_priv(ndev);
+	struct ralink_fe_priv *priv = port->fe;
+	int count = 0;
+
+	if (sset != ETH_SS_STATS)
+		return -EOPNOTSUPP;
+
+	if (port->stats_ops)
+		count = port->stats_ops->get_sset_count(port);
+
+	if (IS_ENABLED(CONFIG_RALINK_FE_DMA_STATS))
+		count += priv->txqs * 5 + priv->rxqs * 4;
+
+	return count;
+}
+
+static void ralink_fe_get_strings(struct net_device *ndev,
+				 u32 sset, u8 *data)
+{
+	struct ralink_port *port = netdev_priv(ndev);
+
+	if (sset != ETH_SS_STATS)
+		return;
+
+	if (port->stats_ops) {
+		port->stats_ops->get_strings(port, data);
+		data += port->stats_ops->get_sset_count(port) *
+			ETH_GSTRING_LEN;
+	}
+
+	if (IS_ENABLED(CONFIG_RALINK_FE_DMA_STATS))
+		ralink_fe_get_pdma_strings(ndev, data);
+}
+
+static void ralink_fe_get_ethtool_stats(struct net_device *ndev,
+				       struct ethtool_stats *stats,
+				       u64 *data)
+{
+	struct ralink_port *port = netdev_priv(ndev);
+
+	if (port->stats_ops) {
+		port->stats_ops->get_stats(port, data);
+		data += port->stats_ops->get_sset_count(port);
+	}
+
+	if (IS_ENABLED(CONFIG_RALINK_FE_DMA_STATS))
+		ralink_fe_get_pdma_stats(ndev, data);
 }
 
 static void

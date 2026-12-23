@@ -198,22 +198,44 @@ static inline void ralink_fe_txq_error(struct ralink_fe_priv *priv, int q)
 	u64_stats_update_end(&tstats->syncp);
 }
 
-static inline void ralink_fe_rxq_drop(struct ralink_fe_priv *priv, int q)
+
+struct ralink_fe_tx_poll_state {
+	u16 dtx;
+	u32 packets;
+	u32 bytes;
+};
+
+struct ralink_fe_rx_poll_state {
+	u32 packets;
+	u32 bytes;
+	u32 dropped;
+};
+
+static inline void
+ralink_fe_rxq_drop(struct ralink_fe_priv *priv, int q,
+		   struct ralink_port *port,
+		   struct ralink_fe_rx_poll_state *state)
 {
 	struct ralink_fe_rx_stats *rstats = &priv->rx_ring[q].rstats;
 
 	u64_stats_update_begin(&rstats->syncp);
 	rstats->dropped++;
 	u64_stats_update_end(&rstats->syncp);
+
+	if (port)
+		state[port->id].dropped++;
 }
 
-static inline void ralink_fe_txq_drop(struct ralink_fe_priv *priv, int q)
+static inline void ralink_fe_txq_drop(struct ralink_fe_priv *priv,
+				      int q, struct ralink_port *port)
 {
 	struct ralink_fe_tx_stats *tstats = &priv->tx_ring[q].tstats;
 
 	u64_stats_update_begin(&tstats->syncp);
 	tstats->dropped++;
 	u64_stats_update_end(&tstats->syncp);
+
+	atomic64_inc(&port->stats.tx_dropped);
 }
 
 static void ralink_fe_hw_set_mac(struct ralink_fe_priv *priv, const u8 *mac)
@@ -658,7 +680,7 @@ ralink_fe_tx_xmit_linear(struct ralink_port *port,
 				     netdev_xmit_more());
 
 err_drop:
-	ralink_fe_txq_drop(priv, q);
+	ralink_fe_txq_drop(priv, q, port);
 	ralink_fe_txq_error(priv, q);
 	ralink_fe_vlan_put(priv, ref);
 	dev_kfree_skb_any(skb);
@@ -846,7 +868,7 @@ ralink_fe_tx_xmit_sg(struct ralink_port *port,
 
 err_unwind_sg:
 	ralink_fe_tx_unwind_sg(priv, ring, first_desc, needed_desc, info2);
-	ralink_fe_txq_drop(priv, q);
+	ralink_fe_txq_drop(priv, q, port);
 	ralink_fe_txq_error(priv, q);
 	ralink_fe_vlan_put(priv, ref);
 	dev_kfree_skb_any(skb);
@@ -854,7 +876,7 @@ err_unwind_sg:
 	return NETDEV_TX_OK;
 
 err_drop:
-	ralink_fe_txq_drop(priv, q);
+	ralink_fe_txq_drop(priv, q, port);
 	ralink_fe_txq_error(priv, q);
 	ralink_fe_vlan_put(priv, ref);
 	dev_kfree_skb_any(skb);
@@ -953,7 +975,7 @@ static netdev_tx_t ralink_fe_start_xmit(struct sk_buff *skb,
 	goto out;
 drop:
 	ralink_fe_vlan_put(priv, ref);
-	ralink_fe_txq_drop(priv, q);
+	ralink_fe_txq_drop(priv, q, port);
 	ralink_fe_txq_error(priv, q);
 	if (skb)
 		dev_kfree_skb_any(skb);
@@ -1034,6 +1056,10 @@ ralink_fe_alloc_port(struct ralink_fe_priv *priv,
 	port->ndev = ndev;
 	port->id = id;
 	port->np = np;
+
+	u64_stats_init(&port->stats.rx_syncp);
+	u64_stats_init(&port->stats.tx_syncp);
+	atomic64_set(&port->stats.tx_dropped, 0);
 
 	ralink_fe_setup_netdev(ndev, priv);
 
@@ -1319,49 +1345,27 @@ static int ralink_fe_set_mac_addr(struct net_device *ndev, void *p)
 }
 
 static void ralink_fe_get_stats64(struct net_device *ndev,
-		  struct rtnl_link_stats64 *stats)
+				  struct rtnl_link_stats64 *stats)
 {
-	struct ralink_fe_priv *priv = ralink_fe_netdev_priv(ndev);
+	struct ralink_port *port = netdev_priv(ndev);
+	struct ralink_port_stats *pstats = &port->stats;
 	unsigned int start;
-	int q;
 
-	for (q = 0; q < priv->rxqs; q++) {
-		struct ralink_fe_rx_stats *rstats =
-			&priv->rx_ring[q].rstats;
-		u64 packets, bytes, dropped;
+	do {
+		start = u64_stats_fetch_begin(&pstats->rx_syncp);
+		stats->rx_packets = pstats->rx_packets;
+		stats->rx_bytes   = pstats->rx_bytes;
+		stats->rx_dropped = pstats->rx_dropped;
+	} while (u64_stats_fetch_retry(&pstats->rx_syncp, start));
 
-		do {
-			start = u64_stats_fetch_begin(&rstats->syncp);
-			packets = rstats->packets;
-			bytes   = rstats->bytes;
-			dropped = rstats->dropped;
-		} while (u64_stats_fetch_retry(&rstats->syncp, start));
+	do {
+		start = u64_stats_fetch_begin(&pstats->tx_syncp);
+		stats->tx_packets = pstats->tx_packets;
+		stats->tx_bytes   = pstats->tx_bytes;
+	} while (u64_stats_fetch_retry(&pstats->tx_syncp, start));
 
-		stats->rx_packets += packets;
-		stats->rx_bytes   += bytes;
-		stats->rx_dropped += dropped;
-	}
-
-	for (q = 0; q < priv->txqs; q++) {
-		struct ralink_fe_tx_stats *tstats =
-			&priv->tx_ring[q].tstats;
-		u64 packets, bytes, dropped, errors;
-
-		do {
-			start = u64_stats_fetch_begin(&tstats->syncp);
-			packets = tstats->packets;
-			bytes   = tstats->bytes;
-			dropped = tstats->dropped;
-			errors  = tstats->errors;
-		} while (u64_stats_fetch_retry(&tstats->syncp, start));
-
-		stats->tx_packets += packets;
-		stats->tx_bytes   += bytes;
-		stats->tx_dropped += dropped;
-		stats->tx_errors  += errors;
-	}
+	stats->tx_dropped = atomic64_read(&pstats->tx_dropped);
 }
-
 
 #if IS_ENABLED(CONFIG_RALINK_GSW_SWITCHDEV) || IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
 static int ralink_fe_get_port_parent_id(struct net_device *ndev,
@@ -1457,8 +1461,29 @@ static const struct net_device_ops ralink_fe_netdev_ops = {
 #endif
 };
 
+static void
+ralink_fe_rx_complete(struct ralink_fe_priv *priv,
+		      struct ralink_fe_rx_poll_state *state)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(priv->ports); i++) {
+		struct ralink_port *port = priv->ports[i];
+
+		if (!port || (!state[i].packets && !state[i].dropped))
+			continue;
+
+		u64_stats_update_begin(&port->stats.rx_syncp);
+		port->stats.rx_packets += state[i].packets;
+		port->stats.rx_bytes += state[i].bytes;
+		port->stats.rx_dropped += state[i].dropped;
+		u64_stats_update_end(&port->stats.rx_syncp);
+	}
+}
+
 static inline int
-ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q)
+ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q,
+			struct ralink_fe_rx_poll_state *state)
 {
 	struct ralink_fe_rx_ring *ring = &priv->rx_ring[q];
 	const struct ralink_fe_soc_data *soc = priv->soc;
@@ -1487,7 +1512,7 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q)
 
 	if (unlikely(len < (esw_steering ? VLAN_ETH_HLEN : ETH_HLEN) ||
 		     len > RALINK_FE_MAX_DMA_LEN)) {
-		ralink_fe_rxq_drop(priv, q);
+		ralink_fe_rxq_drop(priv, q, port, state);
 		page = b->page;
 		dma = b->dma;
 		goto rx_rearm;
@@ -1536,7 +1561,7 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q)
 	}
 
 	if (unlikely(!port || !READ_ONCE(port->active))) {
-		ralink_fe_rxq_drop(priv, q);
+		ralink_fe_rxq_drop(priv, q, port, state);
 
 		page = b->page;
 		dma = b->dma;
@@ -1547,7 +1572,7 @@ rx_build_skb:
 	page = page_pool_dev_alloc_pages(ring->pp);
 	if (unlikely(!page)) {
 		ring->rstats.refill_fail++;
-		ralink_fe_rxq_drop(priv, q);
+		ralink_fe_rxq_drop(priv, q, port, state);
 
 		page = b->page;
 		dma = b->dma;
@@ -1562,7 +1587,8 @@ rx_build_skb:
 
 	skb = napi_build_skb(page_address(b->page), PAGE_SIZE);
 	if (unlikely(!skb)) {
-		ralink_fe_rxq_drop(priv, q);
+		ralink_fe_rxq_drop(priv, q, port, state);
+
 		page_pool_put_full_page(ring->pp, b->page, true);
 		goto rx_rearm;
 	}
@@ -1574,7 +1600,8 @@ rx_build_skb:
 	if (esw_steering) {
 		port = ralink_esw_rx_port(priv, skb);
 		if (unlikely(!port)) {
-			ralink_fe_rxq_drop(priv, q);
+			ralink_fe_rxq_drop(priv, q, port, state);
+
 			dev_kfree_skb_any(skb);
 			goto rx_rearm;
 		}
@@ -1600,6 +1627,9 @@ rx_build_skb:
 
 		goto rx_rearm;
 	}
+
+	state[port->id].packets++;
+	state[port->id].bytes += skb->len;
 
 	skb->protocol = eth_type_trans(skb, port->ndev);
 #ifdef CONFIG_NET_SWITCHDEV
@@ -1627,8 +1657,9 @@ rx_rearm:
 static int ralink_fe_rx_poll_1q(struct napi_struct *napi, int budget)
 {
 	struct ralink_fe_priv *priv =
-	container_of(napi, struct ralink_fe_priv, rx_napi_all);
+		container_of(napi, struct ralink_fe_priv, rx_napi_all);
 	struct ralink_fe_rx_ring *ring = &priv->rx_ring[0];
+	struct ralink_fe_rx_poll_state state[ARRAY_SIZE(priv->ports)] = {};
 	u32 rx_pkts = 0;
 	u32 rx_bytes = 0;
 	int work_done = 0;
@@ -1636,7 +1667,7 @@ static int ralink_fe_rx_poll_1q(struct napi_struct *napi, int budget)
 	while (work_done < budget) {
 		int bytes;
 
-		bytes = ralink_fe_rx_consume_one(priv, 0);
+		bytes = ralink_fe_rx_consume_one(priv, 0, state);
 		if (bytes < 0)
 			break;
 		work_done++;
@@ -1647,7 +1678,9 @@ static int ralink_fe_rx_poll_1q(struct napi_struct *napi, int budget)
 	}
 
 	if (work_done) {
-		if (rx_pkts) {
+		ralink_fe_rx_complete(priv, state);
+
+		if (IS_ENABLED(CONFIG_RALINK_FE_DMA_STATS) && rx_pkts) {
 			struct ralink_fe_rx_stats *rstats = &ring->rstats;
 
 			u64_stats_update_begin(&rstats->syncp);
@@ -1673,9 +1706,10 @@ static int ralink_fe_rx_poll_1q(struct napi_struct *napi, int budget)
 static int ralink_fe_rx_poll_2q(struct napi_struct *napi, int budget)
 {
 	struct ralink_fe_priv *priv =
-	container_of(napi, struct ralink_fe_priv, rx_napi_all);
+		container_of(napi, struct ralink_fe_priv, rx_napi_all);
 	struct ralink_fe_rx_ring *ring0 = &priv->rx_ring[0];
 	struct ralink_fe_rx_ring *ring1 = &priv->rx_ring[1];
+	struct ralink_fe_rx_poll_state state[ARRAY_SIZE(priv->ports)] = {};
 	u32 rx_pkts0 = 0, rx_bytes0 = 0;
 	u32 rx_pkts1 = 0, rx_bytes1 = 0;
 	bool touched0 = false;
@@ -1686,7 +1720,7 @@ static int ralink_fe_rx_poll_2q(struct napi_struct *napi, int budget)
 		bool did_work = false;
 		int bytes;
 
-		bytes = ralink_fe_rx_consume_one(priv, 0);
+		bytes = ralink_fe_rx_consume_one(priv, 0, state);
 		if (bytes >= 0) {
 			work_done++;
 			did_work = true;
@@ -1701,7 +1735,7 @@ static int ralink_fe_rx_poll_2q(struct napi_struct *napi, int budget)
 		if (work_done >= budget)
 			break;
 
-		bytes = ralink_fe_rx_consume_one(priv, 1);
+		bytes = ralink_fe_rx_consume_one(priv, 1, state);
 		if (bytes >= 0) {
 			work_done++;
 			did_work = true;
@@ -1717,7 +1751,7 @@ static int ralink_fe_rx_poll_2q(struct napi_struct *napi, int budget)
 			break;
 	}
 
-	if (rx_pkts0) {
+	if (IS_ENABLED(CONFIG_RALINK_FE_DMA_STATS) && rx_pkts0) {
 		struct ralink_fe_rx_stats *rstats = &ring0->rstats;
 
 		u64_stats_update_begin(&rstats->syncp);
@@ -1726,7 +1760,7 @@ static int ralink_fe_rx_poll_2q(struct napi_struct *napi, int budget)
 		u64_stats_update_end(&rstats->syncp);
 	}
 
-	if (rx_pkts1) {
+	if (IS_ENABLED(CONFIG_RALINK_FE_DMA_STATS) && rx_pkts1) {
 		struct ralink_fe_rx_stats *rstats = &ring1->rstats;
 
 		u64_stats_update_begin(&rstats->syncp);
@@ -1737,6 +1771,8 @@ static int ralink_fe_rx_poll_2q(struct napi_struct *napi, int budget)
 
 
 	if (touched0 || touched1) {
+		ralink_fe_rx_complete(priv, state);
+
 		dma_wmb();
 
 		if (touched0)
@@ -1797,6 +1833,7 @@ static void ralink_fe_tx_complete(struct ralink_fe_priv *priv)
 
 	for (i = 0; i < ARRAY_SIZE(priv->ports); i++) {
 		struct ralink_port *port = priv->ports[i];
+		u32 packets = 0, bytes = 0;
 
 		if (!port)
 			continue;
@@ -1815,17 +1852,21 @@ static void ralink_fe_tx_complete(struct ralink_fe_priv *priv)
 			netdev_tx_completed_queue(txq, c->packets,
 						  c->bytes);
 
+			packets += c->packets;
+			bytes += c->bytes;
+
 			c->packets = 0;
 			c->bytes = 0;
 		}
+
+		if (packets) {
+			u64_stats_update_begin(&port->stats.tx_syncp);
+			port->stats.tx_packets += packets;
+			port->stats.tx_bytes += bytes;
+			u64_stats_update_end(&port->stats.tx_syncp);
+		}
 	}
 }
-
-struct ralink_fe_tx_poll_state {
-	u16 dtx;
-	u32 packets;
-	u32 bytes;
-};
 
 static void
 ralink_fe_tx_snapshot(struct ralink_fe_priv *priv,
@@ -1878,8 +1919,10 @@ ralink_fe_tx_clean_one(struct ralink_fe_priv *priv, int q,
 			ring->buf[clean].vid_ref = 0;
 			ring->buf[clean].skb = NULL;
 
-			state->packets++;
-			state->bytes += skb->len;
+			if (IS_ENABLED(CONFIG_RALINK_FE_DMA_STATS)) {
+				state->packets++;
+				state->bytes += skb->len;
+			}
 
 			consume_skb(skb);
 			done = 1;
@@ -1912,7 +1955,8 @@ ralink_fe_tx_poll_complete(struct ralink_fe_priv *priv,
 
 		spin_lock(&ring->lock);
 
-		if (state[q].packets) {
+		if (IS_ENABLED(CONFIG_RALINK_FE_DMA_STATS) &&
+		    state[q].packets) {
 			u64_stats_update_begin(&tstats->syncp);
 			tstats->packets += state[q].packets;
 			tstats->bytes += state[q].bytes;
@@ -2793,7 +2837,6 @@ static const struct ralink_fe_soc_data rt2880_data = {
 
 static const struct ralink_fe_soc_data rt305x_data = {
 	.name = "rt305x",
-	.init = ralink_esw_init,
 	.reg_map = &pdma_v1_regs,
 	.pdma_bt_size = PDMA_BT_SIZE_8WORDS,
 
@@ -2803,6 +2846,7 @@ static const struct ralink_fe_soc_data rt305x_data = {
 	.gdma1_regs = &gdma1_v1_regs,
 	.gdma2_regs = &gdma2_v1_regs,
 
+	.init = ralink_esw_init,
 	.txqs = 2,
 	.rxqs = 1,
 
@@ -2859,7 +2903,6 @@ static const struct ralink_fe_soc_data rt3883_data = {
 
 static const struct ralink_fe_soc_data rt5350_data = {
 	.name = "rt5350",
-	.init = ralink_esw_init,
 	.reg_map = &pdma_v2_regs,
 	.pdma_bt_size = PDMA_BT_SIZE_8WORDS,
 
@@ -2867,6 +2910,7 @@ static const struct ralink_fe_soc_data rt5350_data = {
 	.pdma_sched_regs = &pdmav2_sched_regs,
 	.sdm_regs = &sdm_regs,
 
+	.init = ralink_esw_init,
 	.txqs = 4,
 	.rxqs = 2,
 
@@ -2888,7 +2932,6 @@ static const struct ralink_fe_soc_data rt5350_data = {
 
 static const struct ralink_fe_soc_data mt7620_data = {
 	.name = "mt7620",
-	.init = ralink_gsw_init,
 	.reg_map = &pdma_v2_regs,
 	.pdma_bt_size = PDMA_BT_SIZE_16WORDS,
 
@@ -2898,6 +2941,7 @@ static const struct ralink_fe_soc_data mt7620_data = {
 	.gdma1_regs = &mt7620_gdma_regs,
 	.gdma2_regs = &mt7620_gdma2_regs,
 
+	.init = ralink_gsw_init,
 	.txqs = 4,
 	.rxqs = 2,
 
@@ -2923,7 +2967,6 @@ static const struct ralink_fe_soc_data mt7620_data = {
 
 static const struct ralink_fe_soc_data mt76x8_data = {
 	.name = "mt76x8",
-	.init = ralink_esw_init,
 	.reg_map = &pdma_v2_regs,
 	.pdma_bt_size = PDMA_BT_SIZE_16WORDS,
 
@@ -2931,7 +2974,8 @@ static const struct ralink_fe_soc_data mt76x8_data = {
 	.pdma_sched_regs = &pdmav2_sched_regs,
 	.sdm_regs = &sdm_regs,
 
-	.txqs = 4,
+	.init = ralink_esw_init,
+	.txqs = 2,
 	.rxqs = 2,
 
 	.rx4_sp_direct = true,

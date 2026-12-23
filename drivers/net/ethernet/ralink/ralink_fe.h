@@ -463,6 +463,28 @@ struct ralink_tx_queue {
 	u8 ring;
 };
 
+struct ralink_port_stats {
+	struct u64_stats_sync		rx_syncp;
+	u64				rx_packets;
+	u64				rx_bytes;
+	u64				rx_dropped;
+
+	struct u64_stats_sync		tx_syncp;
+	u64				tx_packets;
+	u64				tx_bytes;
+	atomic64_t			tx_dropped;
+};
+
+extern const struct ethtool_ops ralink_fe_ethtool_ops;
+
+struct ralink_port;
+
+struct ralink_stats_ops {
+	int (*get_sset_count)(struct ralink_port *port);
+	void (*get_strings)(struct ralink_port *port, u8 *data);
+	void (*get_stats)(struct ralink_port *port, u64 *data);
+};
+
 struct ralink_port {
 	struct ralink_fe_priv 		*fe;
 	struct net_device		*ndev;
@@ -474,18 +496,20 @@ struct ralink_port {
 	phy_interface_t			interface;
 	bool				gigabit;
 
-	bool active;
-	bool offload_fwd_mark;
-	const struct ralink_tx_queue *tx_profiles[RALINK_TX_PROFILES];
-	u8 tx_profile;
-	u8 id;
-	u8 sp;
+	bool				active;
+	bool				offload_fwd_mark;
+	const struct ralink_tx_queue 	*tx_profiles[RALINK_TX_PROFILES];
+	u8				tx_profile;
+	u8				id;
+	u8				sp;
 
-	unsigned long police_cookie;
-	u32 tbf_handle;
-	bool police_active;
-	bool tbf_active;
-	/* Queue configuration, statistics, etc. */
+	unsigned long			police_cookie;
+	u32				tbf_handle;
+	bool				police_active;
+	bool				tbf_active;
+
+	const struct ralink_stats_ops	*stats_ops;
+	struct ralink_port_stats	stats;
 };
 
 struct ralink_fe_priv {
@@ -549,8 +573,6 @@ struct ralink_fe_priv {
 	struct ralink_port		*rx_ports[RALINK_MAX_PORTS];
 	u32				msg_enable;
 };
-
-extern const struct ethtool_ops ralink_fe_ethtool_ops;
 
 u32 ralink_fe_r32(struct ralink_fe_priv *priv, u32 reg);
 void ralink_fe_w32(struct ralink_fe_priv *priv, u32 reg, u32 val);
