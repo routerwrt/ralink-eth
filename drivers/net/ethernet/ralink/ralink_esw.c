@@ -802,6 +802,9 @@ static int ralink_esw_add_port(struct ralink_fe_priv *priv,
 	port->interface = esw->interface[id];
 	port->sp = id;
 	port->mac_ops = &ralink_esw_phylink_mac_ops;
+	port->gigabit = phy_interface_mode_is_rgmii(port->interface) ||
+			port->interface == PHY_INTERFACE_MODE_GMII;
+
 	if (esw->passthrough) {
 		port->tx_profiles[RALINK_TX_STANDALONE] = ralink_esw_passthrough_txq;
 		port->tx_profiles[RALINK_TX_BRIDGED] = ralink_esw_passthrough_txq;

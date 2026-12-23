@@ -108,12 +108,33 @@ static void ralink_fe_dma_enable(struct ralink_fe_priv *priv)
 
 static void ralink_fe_moderation_init(struct ralink_fe_priv *priv)
 {
+	unsigned int i;
+
+	priv->gigabit = false;
+
+	for (i = 0; i < ARRAY_SIZE(priv->ports); i++) {
+		struct ralink_port *port = priv->ports[i];
+
+		if (port && port->gigabit) {
+			priv->gigabit = true;
+			break;
+		}
+	}
+
 	priv->dly_int_cfg = FE_DLY_INT_TX_EN |
-			   FIELD_PREP(FE_DLY_INT_TX_PINT, 32) |
-			   FIELD_PREP(FE_DLY_INT_TX_PTIME, 50) |
 			   FE_DLY_INT_RX_EN |
-			   FIELD_PREP(FE_DLY_INT_RX_PINT, 2) |
-			   FIELD_PREP(FE_DLY_INT_RX_PTIME, 6);
+			   FIELD_PREP(FE_DLY_INT_RX_PINT, 2);
+
+	if (priv->gigabit)
+		priv->dly_int_cfg |=
+			FIELD_PREP(FE_DLY_INT_TX_PINT, 64) |
+			FIELD_PREP(FE_DLY_INT_TX_PTIME, 25) |
+			FIELD_PREP(FE_DLY_INT_RX_PTIME, 1);
+	else
+		priv->dly_int_cfg |=
+			FIELD_PREP(FE_DLY_INT_TX_PINT, 32) |
+			FIELD_PREP(FE_DLY_INT_TX_PTIME, 50) |
+			FIELD_PREP(FE_DLY_INT_RX_PTIME, 6);
 
 	ralink_fe_w32(priv, priv->soc->reg_map->dly_int_cfg,
 		      priv->dly_int_cfg);
@@ -124,16 +145,18 @@ static void ralink_fe_rx_moderate(struct ralink_fe_priv *priv, int work_done)
 	u32 cfg = priv->dly_int_cfg;
 	u32 pint = FIELD_GET(FE_DLY_INT_RX_PINT, cfg);
 	u32 ptime = FIELD_GET(FE_DLY_INT_RX_PTIME, cfg);
+	u32 ptime_min = priv->gigabit ? 1 : 6;
+	u32 ptime_max = priv->gigabit ? 25 : 75;
 
 	if (work_done <= 1) {
 		pint = max(pint >> 1, 2U);
-		ptime = max(ptime >> 2, 6U);
+		ptime = max(ptime >> 2, ptime_min);
 	} else if (work_done < pint) {
 		pint = max(pint - 1, 2U);
-		ptime = max(ptime - 2, 6U);
+		ptime = max(ptime, ptime_min + 2) - 2;
 	} else {
 		pint = min(pint + 2, 32U);
-		ptime = min(ptime + 10, 75U);
+		ptime = min(ptime + 10, ptime_max);
 	}
 
 	cfg &= ~(FE_DLY_INT_RX_PINT | FE_DLY_INT_RX_PTIME);

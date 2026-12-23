@@ -887,6 +887,9 @@ static int ralink_gsw_add_port(struct ralink_fe_priv *priv,
 	port = netdev_priv(ndev);
 	port->interface = gsw->ports[id].interface;
 	port->mac_ops = &ralink_gsw_phylink_mac_ops;
+	port->gigabit = phy_interface_mode_is_rgmii(port->interface) ||
+			port->interface == PHY_INTERFACE_MODE_GMII;
+
 	/* MT7620 RX SP is the physical port number, including port zero. */
 	port->sp = id;
 	ralink_gsw_port_tx_init(port);

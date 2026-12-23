@@ -480,14 +480,15 @@ struct ralink_tx_queue {
 };
 
 struct ralink_port {
-	struct ralink_fe_priv *fe;
-	struct net_device *ndev;
-	struct device_node *np;
+	struct ralink_fe_priv 		*fe;
+	struct net_device		*ndev;
+	struct device_node		*np;
 
-	struct phylink *phylink;
-	struct phylink_config phylink_config;
-	const struct phylink_mac_ops *mac_ops;
-	phy_interface_t interface;
+	struct phylink			*phylink;
+	struct phylink_config		phylink_config;
+	const struct phylink_mac_ops	*mac_ops;
+	phy_interface_t			interface;
+	bool				gigabit;
 
 	bool active;
 	bool offload_fwd_mark;
@@ -500,7 +501,6 @@ struct ralink_port {
 	u32 tbf_handle;
 	bool police_active;
 	bool tbf_active;
-
 	/* Queue configuration, statistics, etc. */
 };
 
@@ -551,6 +551,7 @@ struct ralink_fe_priv {
 
 	struct phylink			*phylink;
 	struct phylink_config		phylink_config;
+	bool				gigabit;
 
 	struct ralink_fe_tx_ring	tx_ring[RALINK_FE_MAX_TXQ];
 	struct ralink_fe_rx_ring	rx_ring[RALINK_FE_MAX_RXQ];

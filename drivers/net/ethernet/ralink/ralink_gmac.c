@@ -233,6 +233,8 @@ static int ralink_gmac_add_port(struct ralink_fe_priv *priv,
 
 	port->interface = interface;
 	port->mac_ops = &ralink_gmac_phylink_mac_ops;
+	port->gigabit = phy_interface_mode_is_rgmii(interface) ||
+		interface == PHY_INTERFACE_MODE_GMII;
 
 	/*
 	 * GMAC IDs are zero-based in software.
