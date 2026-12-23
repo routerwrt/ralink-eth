@@ -12,6 +12,7 @@
 #include <linux/types.h>
 
 struct net_device;
+struct sk_buff;
 struct ralink_fe_priv;
 struct ralink_ppe;
 

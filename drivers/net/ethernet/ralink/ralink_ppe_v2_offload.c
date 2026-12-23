@@ -54,6 +54,7 @@ struct ralink_ppe_v2_output {
 	 * Force-port index carried by PPEv2 information block 2.
 	 */
 	u8 fpidx;
+	bool to_cpu;
 };
 
 static inline struct ralink_ppe_v2_flow_entry *
@@ -555,7 +556,7 @@ ralink_ppe_v2_offload_check(struct ralink_ppe *ppe, u16 foe,
 	unsigned long flags;
 	bool ret = false;
 	bool keepalive = reason == RALINK_PPE_V2_REASON_HIT_BIND_KA_DUP_OLD_HDR;
-	bool forwared = reason == RALINK_PPE_V2_REASON_HIT_BIND_FORCE_TO_CPU;
+	bool forward= reason == RALINK_PPE_V2_REASON_HIT_BIND_FORCE_TO_CPU;
 
 	if (!ppe || foe >= ppe->foe_entries)
 		return false;
