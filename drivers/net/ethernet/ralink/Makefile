@@ -1,7 +1,7 @@
 obj-$(CONFIG_NET_RALINK) += ralink-eth.o
 
-ralink-eth-y := ralink_fe.o ralink_fe_ethtool.o \
-		ralink_fe_tc.o
+ralink-eth-y := ralink_fe.o ralink_fe_soc.o \
+		ralink_fe_ethtool.o ralink_fe_tc.o
 
 ralink-eth-$(CONFIG_RALINK_FE_GMAC) += ralink_gmac.o
 

@@ -414,7 +414,7 @@ extern const struct ralink_acl_ops ralink_acl_v2_ops;
 struct ralink_fe_soc_data {
 	const char				*name;
 	const struct ralink_fe_reg_map		*reg_map;
-	u32					pdma_bt_size;
+	u32					pdma_flags;
 
 	const struct ralink_pdma_sched_regs	*pdma_sched_regs;
 	enum ralink_pdma_sched_type		pdma_sched;
@@ -423,6 +423,7 @@ struct ralink_fe_soc_data {
 	const struct ralink_gdma_regs		*gdma1_regs;
 	const struct ralink_gdma_regs		*gdma2_regs;
 	const struct ralink_sdm_regs		*sdm_regs;
+	u32					fe_rst_gl;
 
 	const struct ralink_frontend_ops	*frontend_ops;
 	u8					num_gmacs;
@@ -641,6 +642,9 @@ struct ralink_fe_priv {
 	struct ralink_port		*rx_ports[RALINK_MAX_PORTS];
 	u32				msg_enable;
 };
+
+void ralink_fe_soc_init(struct ralink_fe_priv *priv);
+extern const struct of_device_id ralink_fe_of_match[];
 
 u32 ralink_fe_r32(struct ralink_fe_priv *priv, u32 reg);
 void ralink_fe_w32(struct ralink_fe_priv *priv, u32 reg, u32 val);
