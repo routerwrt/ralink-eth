@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0
+#include <linux/bitfield.h>
 #include <linux/device.h>
 #include <linux/errno.h>
 #include <linux/leds.h>
+#include <linux/mutex.h>
+#include <linux/netdevice.h>
+#include <linux/of.h>
 #include <linux/property.h>
 #include <linux/slab.h>
 
-#include <net/dsa.h>
-
-#include "ralink_esw_dsa.h"
+#include "ralink_fe.h"
+#include "ralink_esw.h"
 
 struct ralink_esw_led {
 	struct ralink_esw	*esw;
+	struct net_device	*ndev;
 	struct led_classdev	cdev;
 	struct mutex		lock;
 	u8			port;
@@ -18,32 +22,17 @@ struct ralink_esw_led {
 	bool			hw_control;
 };
 
-static void ralink_esw_led_apply(struct ralink_esw_led *led, u8 mode)
+static void ralink_esw_led_apply(struct ralink_esw_led *led, u8 mode,
+				 unsigned long rules, bool hw_control)
 {
 	u32 reg = RALINK_ESW_PLED(led->port);
 
 	mutex_lock(&led->lock);
 	ralink_esw_rmw(led->esw, reg, RALINK_ESW_PLED_MODE,
-		FIELD_PREP(RALINK_ESW_PLED_MODE, mode));
+		       FIELD_PREP(RALINK_ESW_PLED_MODE, mode));
+	led->rules = rules;
+	led->hw_control = hw_control;
 	mutex_unlock(&led->lock);
-}
-
-static int ralink_esw_led_parse_port(struct fwnode_handle *fwnode,
-				struct ralink_esw_led *led)
-{
-	u32 port;
-
-	if (fwnode_property_read_u32(fwnode, "reg", &port))
-		return -EINVAL;
-
-	/* LED hardware exists only for front-panel ports 0..4 */
-	if (port >= 5)
-		return -EINVAL;
-
-	led->port = port;
-	mutex_init(&led->lock);
-
-	return 0;
 }
 
 /* ---- brightness / blink API ---- */
@@ -55,13 +44,9 @@ ralink_esw_led_brightness_set_blocking(struct led_classdev *cdev,
 	struct ralink_esw_led *led =
 		container_of(cdev, struct ralink_esw_led, cdev);
 
-	led->hw_control = false;
-	led->rules = 0;
-	led->cdev.brightness = brightness ? 1 : 0;
-
 	ralink_esw_led_apply(led, brightness ?
-				RALINK_ESW_LED_ON :
-				RALINK_ESW_LED_OFF);
+			     RALINK_ESW_LED_ON : RALINK_ESW_LED_OFF,
+			     0, false);
 
 	return 0;
 }
@@ -73,12 +58,10 @@ static int ralink_esw_led_blink_set(struct led_classdev *cdev,
 			container_of(cdev, struct ralink_esw_led, cdev);
 
 	/* Hardware supports only a global blink rate */
-	led->hw_control = false;
-	led->rules = 0;
 	*delay_on = 60;
 	*delay_off = 60;
 
-	ralink_esw_led_apply(led, RALINK_ESW_LED_BLINK);
+	ralink_esw_led_apply(led, RALINK_ESW_LED_BLINK, 0, false);
 
 	return 0;
 }
@@ -172,10 +155,7 @@ static int ralink_esw_led_hw_control_set(struct led_classdev *cdev,
 	if (ret)
 		return ret;
 
-	ralink_esw_led_apply(led, mode);
-
-	led->rules = rules;
-	led->hw_control = true;
+	ralink_esw_led_apply(led, mode, rules, true);
 
 	return 0;
 }
@@ -185,13 +165,16 @@ static int ralink_esw_led_hw_control_get(struct led_classdev *cdev,
 {
 	struct ralink_esw_led *led =
 			container_of(cdev, struct ralink_esw_led, cdev);
+	int ret = 0;
 
-	if (!led->hw_control)
-		return -EINVAL;
+	mutex_lock(&led->lock);
+	if (led->hw_control)
+		*rules = led->rules;
+	else
+		ret = -EINVAL;
+	mutex_unlock(&led->lock);
 
-	*rules = led->rules;
-
-	return 0;
+	return ret;
 }
 
 static struct device *
@@ -199,51 +182,85 @@ ralink_esw_led_hw_control_get_device(struct led_classdev *cdev)
 {
 	struct ralink_esw_led *led =
 			container_of(cdev, struct ralink_esw_led, cdev);
-	struct dsa_port *dp = dsa_to_port(led->esw->ds, led->port);
 
-	if (!dp || !dp->user)
-		return NULL;
-
-	return &dp->user->dev;
+	return &led->ndev->dev;
 }
 
-int ralink_esw_leds_probe(struct ralink_esw *esw)
+static void ralink_esw_led_default(struct ralink_esw_led *led,
+				   struct fwnode_handle *fwnode)
 {
+	unsigned long rules = BIT(TRIGGER_NETDEV_LINK) |
+			      BIT(TRIGGER_NETDEV_TX) |
+			      BIT(TRIGGER_NETDEV_RX);
+
+	/* An absent default-state retains the ESW's link/activity mode. */
+	if (fwnode_property_present(fwnode, "default-state")) {
+		switch (led_init_default_state_get(fwnode)) {
+		case LEDS_DEFSTATE_ON:
+			led->cdev.brightness = 1;
+			ralink_esw_led_apply(led, RALINK_ESW_LED_ON, 0, false);
+			return;
+		case LEDS_DEFSTATE_OFF:
+			led->cdev.brightness = 0;
+			ralink_esw_led_apply(led, RALINK_ESW_LED_OFF, 0, false);
+			return;
+		case LEDS_DEFSTATE_KEEP:
+		default:
+			break;
+		}
+	}
+
+	/* The ESW core has already programmed the hardware default. */
+	led->cdev.brightness = 1;
+	led->rules = rules;
+	led->hw_control = true;
+}
+
+int ralink_esw_leds_probe(struct ralink_fe_priv *priv)
+{
+	struct ralink_esw *esw = priv->esw;
 	struct device *dev = esw->dev;
 	struct fwnode_handle *leds, *fwnode;
 
-	leds = device_get_named_child_node(dev, "leds");
+	leds = fwnode_get_named_child_node(of_fwnode_handle(esw->np),
+					   "leds");
 	if (!leds)
 		return 0;
 
 	fwnode_for_each_child_node(leds, fwnode) {
 		struct led_init_data init_data = {};
 		struct ralink_esw_led *led;
-		enum led_default_state state;
+		struct ralink_port *port;
 		u32 reg;
 		int ret;
 
-		if (fwnode_property_read_u32(fwnode, "reg", &reg)) {
-			dev_warn(dev, "LED node missing reg property\n");
+		if (!fwnode_device_is_available(fwnode))
+			continue;
+
+		if (fwnode_property_read_u32(fwnode, "reg", &reg) ||
+		    reg >= ARRAY_SIZE(esw->leds) ||
+		    !(esw->user_port_mask & BIT(reg))) {
+			dev_warn(dev, "invalid ESW LED port\n");
 			continue;
 		}
 
-		if (reg >= 5) {
-			dev_warn(dev, "invalid LED index %u\n", reg);
+		if (esw->leds[reg]) {
+			dev_warn(dev, "duplicate ESW LED port %u\n", reg);
 			continue;
 		}
+
+		port = priv->ports[reg];
+		if (!port)
+			continue;
 
 		led = devm_kzalloc(dev, sizeof(*led), GFP_KERNEL);
 		if (!led)
 			continue;
 
 		led->esw = esw;
-
-		ret = ralink_esw_led_parse_port(fwnode, led);
-		if (ret) {
-			dev_warn(dev, "failed to parse LED %u\n", reg);
-			continue;
-		}
+		led->ndev = port->ndev;
+		led->port = reg;
+		mutex_init(&led->lock);
 
 		led->cdev.max_brightness = 1;
 		led->cdev.brightness_set_blocking =
@@ -261,37 +278,41 @@ int ralink_esw_leds_probe(struct ralink_esw *esw)
 		led->cdev.hw_control_trigger = "netdev";
 
 		init_data.fwnode = fwnode;
-
-		state = led_init_default_state_get(fwnode);
-		switch (state) {
-		case LEDS_DEFSTATE_ON:
-			led->cdev.brightness = 1;
-			ralink_esw_led_apply(led, RALINK_ESW_LED_ON);
-			break;
-		case LEDS_DEFSTATE_KEEP:
-			break;
-		case LEDS_DEFSTATE_OFF:
-		default:
-			led->cdev.brightness = 0;
-			ralink_esw_led_apply(led, RALINK_ESW_LED_OFF);
-			break;
-		}
+		ralink_esw_led_default(led, fwnode);
 
 		ret = devm_led_classdev_register_ext(dev, &led->cdev,
-							&init_data);
+						    &init_data);
 		if (ret) {
 			dev_warn(dev, "failed to register LED %u: %d\n",
-				reg, ret);
-		continue;
+				 reg, ret);
+			devm_kfree(dev, led);
+			continue;
 		}
+
+		esw->leds[reg] = led;
 	}
 
 	fwnode_handle_put(leds);
 
-	/* Set global default blink rate 60ms */
-	ralink_esw_rmw(esw, RALINK_ESW_SGC,
-		RALINK_ESW_SGC_LED_FLASH_TIME,
-		FIELD_PREP(RALINK_ESW_SGC_LED_FLASH_TIME, 1));
-
 	return 0;
+}
+
+void ralink_esw_leds_remove(struct ralink_fe_priv *priv)
+{
+	struct ralink_esw *esw = priv->esw;
+	int i;
+
+	if (!esw)
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(esw->leds); i++) {
+		struct ralink_esw_led *led = esw->leds[i];
+
+		if (!led)
+			continue;
+
+		devm_led_classdev_unregister(esw->dev, &led->cdev);
+		esw->leds[i] = NULL;
+		devm_kfree(esw->dev, led);
+	}
 }

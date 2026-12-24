@@ -61,6 +61,14 @@ config RALINK_ESW_SWITCHDEV
 	  Without this option, switch ports remain available as
 	  independent network interfaces.
 
+config RALINK_ESW_LEDS
+	bool "Ralink ESW hardware LED control"
+	depends on RALINK_FE_ESW && LEDS_CLASS
+	depends on LEDS_CLASS=y || NET_RALINK=m
+	help
+	  Expose integrated Ethernet port LEDs through the Linux LED
+	  subsystem, including hardware-offloaded netdev triggers.
+
 config RALINK_FE_GSW
 	bool "Ralink gigabit switch (GSW) support"
 	depends on NET_RALINK && SOC_MT7620

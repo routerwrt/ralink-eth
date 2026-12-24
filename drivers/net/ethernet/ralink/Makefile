@@ -7,6 +7,7 @@ ralink-eth-$(CONFIG_RALINK_FE_GMAC) += ralink_gmac.o
 
 ralink-eth-$(CONFIG_RALINK_FE_ESW) += ralink_esw.o
 ralink-eth-$(CONFIG_RALINK_ESW_SWITCHDEV) += ralink_esw_switchdev.o
+ralink-eth-$(CONFIG_RALINK_ESW_LEDS) += ralink_esw_leds.o
 
 ralink-eth-$(CONFIG_RALINK_FE_GSW) += ralink_gsw.o
 ralink-eth-$(CONFIG_RALINK_GSW_SWITCHDEV) += ralink_gsw_switchdev.o

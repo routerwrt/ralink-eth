@@ -298,6 +298,12 @@ static int ralink_gmac_init(struct ralink_fe_priv *priv)
 			goto err_put_node;
 	}
 
+	if (priv->soc->num_gmacs == 2)
+		ralink_fe_w32(priv, FE_COS_MAP,
+			      FE_COS_PORT_PRI_EN |
+			      FE_COS_PORT_QUEUE(1, 0) |
+			      FE_COS_PORT_QUEUE(2, 1));
+
 	return 0;
 
 err_put_node:

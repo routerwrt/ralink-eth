@@ -195,6 +195,23 @@
 
 #define RALINK_ESW_POC2_UNTAG_EN_BIT(port)	BIT(port)
 
+/* HW LEDS */
+#define RALINK_ESW_LED_LINK			0x0
+#define RALINK_ESW_LED_100M			0x1
+#define RALINK_ESW_LED_DUPLEX			0x2
+#define RALINK_ESW_LED_ACTIVITY			0x3
+#define RALINK_ESW_LED_COLLISION		0x4
+#define RALINK_ESW_LED_LINK_ACTIVITY		0x5
+#define RALINK_ESW_LED_DUPLEX_COLLISION		0x6
+#define RALINK_ESW_LED_10M_ACTIVITY		0x7
+#define RALINK_ESW_LED_100M_ACTIVITY		0x8
+#define RALINK_ESW_LED_OFF			0x9
+#define RALINK_ESW_LED_ON			0xa
+#define RALINK_ESW_LED_BLINK			0xb
+
+#define RALINK_ESW_PLED(_p)			(0x00a4 + ((_p) * 4))
+#define RALINK_ESW_PLED_MODE			GENMASK(3, 0)
+
 #define RALINK_ESW_P0PC				0x00e8
 #define RALINK_ESW_P01_ING_CTRL			0x011C
 #define RALINK_ESW_P0_ING_THRES			0x0128
@@ -309,6 +326,7 @@ struct ralink_esw_port_stats {
 	u32 prev_rx;
 	u32 prev_tx;
 };
+struct ralink_esw_led;
 
 struct ralink_esw {
 	struct device				*dev;
@@ -332,6 +350,9 @@ struct ralink_esw {
 	u32					rx_vlan[RALINK_ESW_NUM_VLANS];
 	u8					trunk_ports;
 #endif
+#if IS_ENABLED(CONFIG_RALINK_ESW_LEDS)
+	struct					ralink_esw_led *leds[5];
+#endif
 };
 
 void ralink_esw_rmw(struct ralink_esw *esw, u32 reg, u32 mask, u32 set);
@@ -354,5 +375,8 @@ int ralink_esw_fdb_dump(struct sk_buff *skb, struct netlink_callback *cb,
 
 struct ralink_port *ralink_esw_switchdev_rx(struct ralink_fe_priv *priv,
 					   struct sk_buff *skb, u16 vid);
+
+int ralink_esw_leds_probe(struct ralink_fe_priv *priv);
+void ralink_esw_leds_remove(struct ralink_fe_priv *priv);
 
 #endif /* _RALINK_ESW_H_ */

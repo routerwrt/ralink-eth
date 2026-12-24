@@ -769,6 +769,21 @@ static void ralink_esw_setup_standalone(struct ralink_esw *esw)
 		       RALINK_ESW_POC0_DIS_PORT_MASK,
 		       FIELD_PREP(RALINK_ESW_POC0_DIS_PORT_MASK,
 				  ~(ports | cpu) & 0x7f));
+
+	/* Default to autonomous link and activity indication. */
+	ralink_esw_rmw(esw, RALINK_ESW_SGC,
+		       RALINK_ESW_SGC_LED_FLASH_TIME,
+		       FIELD_PREP(RALINK_ESW_SGC_LED_FLASH_TIME, 1));
+
+	for (i = 0; i < 5; i++) {
+		if (!(ports & BIT(i)))
+			continue;
+
+		ralink_esw_rmw(esw, RALINK_ESW_PLED(i),
+			       RALINK_ESW_PLED_MODE,
+			       FIELD_PREP(RALINK_ESW_PLED_MODE,
+					  RALINK_ESW_LED_LINK_ACTIVITY));
+	}
 }
 
 
@@ -1178,6 +1193,9 @@ static int ralink_esw_init(struct ralink_fe_priv *priv)
 	if (ret)
 		return ret;
 
+	if (IS_ENABLED(CONFIG_RALINK_ESW_LEDS))
+		ralink_esw_leds_probe(priv);
+
 	ralink_esw_stats_init(esw);
 
 	return 0;
@@ -1191,6 +1209,9 @@ static void ralink_esw_deinit(struct ralink_fe_priv *priv)
 
 	if (IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV))
 		ralink_esw_switchdev_quiesce(priv);
+
+	if (IS_ENABLED(CONFIG_RALINK_ESW_LEDS))
+		ralink_esw_leds_remove(priv);
 }
 
 const struct ralink_frontend_ops ralink_esw_ops = {
