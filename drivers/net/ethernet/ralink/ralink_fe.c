@@ -1506,9 +1506,7 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q,
 
 	if (unlikely(len < ETH_ZLEN || len > RALINK_FE_MAX_DMA_LEN)) {
 		ralink_fe_rxq_drop(priv, q, port, state);
-		page = b->page;
-		dma = b->dma;
-		goto rx_rearm;
+		goto rx_reuse;
 	}
 
 	if (IS_ENABLED(CONFIG_RALINK_FE_PPE) && priv->ppe) {
@@ -1528,11 +1526,8 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q,
 			ralink_ppe_offload_check(priv->ppe, foe, reason, NULL);
 
 		/* Keepalives are synthetic; rate-reach packets continue RX. */
-		if (keepalive) {
-			page = b->page;
-			dma = b->dma;
-			goto rx_rearm;
-		}
+		if (keepalive)
+			goto rx_reuse;
 	}
 
 	/* Resolve the receiving port unless packet-based steering is used. */
@@ -1551,9 +1546,7 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q,
 		if (unlikely(!port || !READ_ONCE(port->active))) {
 			ralink_fe_rxq_drop(priv, q, port, state);
 
-			page = b->page;
-			dma = b->dma;
-			goto rx_rearm;
+			goto rx_reuse;
 		}
 	}
 
@@ -1562,9 +1555,7 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q,
 		ring->rstats.refill_fail++;
 		ralink_fe_rxq_drop(priv, q, port, state);
 
-		page = b->page;
-		dma = b->dma;
-		goto rx_rearm;
+		goto rx_reuse;
 	}
 
 	dma = page_pool_get_dma_addr(page);
@@ -1628,14 +1619,17 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q,
 	napi_gro_receive(&priv->rx_napi_all, skb);
 
 	ret = len;
+	goto rx_rearm;
+
+rx_reuse:
+	page = b->page;
+	dma = b->dma;
 
 rx_rearm:
 	b->page = page;
 	b->dma = dma;
 
 	d->info1 = (u32)(dma + RALINK_FE_RX_HEADROOM_BYTES);
-	d->info3 = 0;
-	d->info4 = 0;
 	WRITE_ONCE(d->info2, RX2_DMA_LS0);
 
 	ring->cpu_idx = cpu;
