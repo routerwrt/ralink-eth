@@ -29,8 +29,6 @@
 #include "ralink_gsw.h"
 #include "ralink_esw.h"
 #include "ralink_ppe.h"
-#include "ralink_acl_v1.h"
-#include "ralink_fe_tc.h"
 
 static const struct net_device_ops ralink_fe_netdev_ops;
 
@@ -197,7 +195,6 @@ static inline void ralink_fe_txq_error(struct ralink_fe_priv *priv, int q)
 	tstats->errors++;
 	u64_stats_update_end(&tstats->syncp);
 }
-
 
 struct ralink_fe_tx_poll_state {
 	u16 dtx;
@@ -1477,7 +1474,7 @@ ralink_fe_rx_complete(struct ralink_fe_priv *priv,
 	}
 }
 
-static inline int
+static int
 ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q,
 			struct ralink_fe_rx_poll_state *state)
 {

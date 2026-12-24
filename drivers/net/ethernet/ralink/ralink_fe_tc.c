@@ -14,7 +14,6 @@
 
 #include "ralink_fe.h"
 #include "ralink_ppe.h"
-#include "ralink_fe_tc.h"
 
 static LIST_HEAD(ralink_fe_block_cb_list);
 
