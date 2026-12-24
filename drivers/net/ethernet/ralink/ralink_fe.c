@@ -90,7 +90,6 @@ static int ralink_fe_dma_disable(struct ralink_fe_priv *priv)
 }
 
 static const struct ralink_fe_soc_data mt7620_data;
-static const struct ralink_fe_soc_data rt3883_data;
 
 static void ralink_fe_dma_enable(struct ralink_fe_priv *priv)
 {
@@ -2397,13 +2396,6 @@ static int ralink_fe_hw_init(struct platform_device *pdev,
 
 	ralink_fe_pdma_sched_init(priv);
 	ralink_fe_cdm_init(priv);
-
-	if (priv->soc == &rt3883_data)
-		ralink_fe_w32(priv, FE_COS_MAP,
-			FE_COS_PORT_PRI_EN |
-			FE_COS_PORT_QUEUE(1, 0) |
-			FE_COS_PORT_QUEUE(2, 1));
-
 	ralink_fe_gdma_init(priv, priv->soc->gdma1_regs);
 	ralink_fe_gdma_init(priv, priv->soc->gdma2_regs);
 	ralink_fe_sdm_init(priv);
