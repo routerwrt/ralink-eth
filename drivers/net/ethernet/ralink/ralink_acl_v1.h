@@ -6,14 +6,17 @@
 #include <linux/if_ether.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
-#include <linux/kconfig.h>
 #include <linux/types.h>
 
 struct ralink_fe_priv;
 
-/* PPEv1 shares 512 eight-byte policy entries between ACL/meter/account. */
-#define RALINK_ACL_POLICY_SLOTS	512
-#define RALINK_ACL_ENTRY_SIZE	8
+/* ACLv1 shares 512 eight-byte policy entries between ACL/meter/account. */
+#define RALINK_ACL_POLICY_SLOTS		512
+#define RALINK_ACL_ENTRY_SIZE		8
+
+/* Each logical rule compiles into one or more consecutive policy entries. */
+#define RALINK_ACL_V1_CAPACITY 		192
+#define RALINK_ACL_V1_MAX_CONDITIONS 	8
 
 /* All policy ranges use [start, end) indices. */
 struct ralink_acl_v1_range {
@@ -135,10 +138,6 @@ struct ralink_acl_v1_rule {
 	} key;
 };
 
-/* Each logical rule compiles into one or more consecutive policy entries. */
-#define RALINK_ACL_V1_CAPACITY 192
-#define RALINK_ACL_V1_MAX_CONDITIONS 8
-
 struct ralink_acl_v1_node {
 	struct list_head list;
 	u64 cookie;
@@ -156,53 +155,54 @@ struct ralink_acl_v1_state {
 	u16 end;
 	u8 active;
 	bool initialized;
+	bool indr_registered;
 };
 
 /* SDK policy.h common_field: control byte (0), selector byte (1). */
-#define RALINK_ACL_EE		BIT(0)
-#define RALINK_ACL_FPP		BIT(1)
-#define RALINK_ACL_FPN		GENMASK(4, 2)
-#define RALINK_ACL_UP		GENMASK(7, 5)
+#define RALINK_ACL_EE			BIT(0)
+#define RALINK_ACL_FPP			BIT(1)
+#define RALINK_ACL_FPN			GENMASK(4, 2)
+#define RALINK_ACL_UP			GENMASK(7, 5)
 #define RALINK_ACL_LOGIC		BIT(7) /* when EE=0 */
 #define RALINK_ACL_MATCH		BIT(0)
-#define RALINK_ACL_PN		GENMASK(3, 1)
-#define RALINK_ACL_RT		GENMASK(5, 4)
-#define RALINK_ACL_DIR		GENMASK(7, 6)
+#define RALINK_ACL_PN			GENMASK(3, 1)
+#define RALINK_ACL_RT			GENMASK(5, 4)
+#define RALINK_ACL_DIR			GENMASK(7, 6)
 
-#define RALINK_ACL_FPN_PRIORITY	5
-#define RALINK_ACL_FPN_ALLOW	4
+#define RALINK_ACL_FPN_PRIORITY		5
+#define RALINK_ACL_FPN_ALLOW		4
 #define RALINK_ACL_FPN_DROP		7
 
-#define RALINK_ACL_PN_DONT_CARE	7
+#define RALINK_ACL_PN_DONT_CARE		7
 
 /* L2 OTHER payload: SDK 'v/s/e/p/vid' in first little-endian word. */
-#define RALINK_ACL_L2_V		BIT(0)
-#define RALINK_ACL_L2_S		BIT(1)
-#define RALINK_ACL_L2_E		BIT(2)
-#define RALINK_ACL_L2_P		BIT(3)
+#define RALINK_ACL_L2_V			BIT(0)
+#define RALINK_ACL_L2_S			BIT(1)
+#define RALINK_ACL_L2_E			BIT(2)
+#define RALINK_ACL_L2_P			BIT(3)
 #define RALINK_ACL_L2_VID		GENMASK(15, 4)
 
 /* L3 IP payload: address, then range mantissa/exponent/v4/segment. */
-#define RALINK_ACL_L3_RANGE_M	GENMASK(7, 0)
-#define RALINK_ACL_L3_RANGE_E	GENMASK(12, 8)
+#define RALINK_ACL_L3_RANGE_M		GENMASK(7, 0)
+#define RALINK_ACL_L3_RANGE_E		GENMASK(12, 8)
 #define RALINK_ACL_L3_V4		BIT(13)
 #define RALINK_ACL_L3_SEG		GENMASK(15, 14)
 
 /* L3 QOS: first word carries TOS start/end; final word fragment flags. */
-#define RALINK_ACL_L3_TOS_START	GENMASK(7, 0)
-#define RALINK_ACL_L3_TOS_END	GENMASK(15, 8)
+#define RALINK_ACL_L3_TOS_START		GENMASK(7, 0)
+#define RALINK_ACL_L3_TOS_END		GENMASK(15, 8)
 #define RALINK_ACL_L3_FOZ		BIT(4)
 #define RALINK_ACL_L3_MF		BIT(5)
 #define RALINK_ACL_L3_FOV		BIT(6)
 #define RALINK_ACL_L3_MFV		BIT(7)
-#define RALINK_ACL_L3_QOS_V4	BIT(13)
+#define RALINK_ACL_L3_QOS_V4		BIT(13)
 
 /* L4 final word: TCP flag operation/value/mask, protocol selector. */
-#define RALINK_ACL_L4_TCP_FOP	GENMASK(1, 0)
-#define RALINK_ACL_L4_TCP_F	GENMASK(7, 2)
-#define RALINK_ACL_L4_TCP_FM	GENMASK(13, 8)
+#define RALINK_ACL_L4_TCP_FOP		GENMASK(1, 0)
+#define RALINK_ACL_L4_TCP_F		GENMASK(7, 2)
+#define RALINK_ACL_L4_TCP_FM		GENMASK(13, 8)
 #define RALINK_ACL_L4_TU		GENMASK(15, 14)
-#define RALINK_ACL_L4_IP_PROTO	GENMASK(7, 0)
+#define RALINK_ACL_L4_IP_PROTO		GENMASK(7, 0)
 
 /* Hardware payload views. Each is exactly six bytes. */
 struct ralink_acl_v1_hw_l2_other {
@@ -240,29 +240,11 @@ struct ralink_acl_v1_entry {
 	} payload;
 } __packed __aligned(4);
 
-void ralink_acl_v1_rebuild(struct ralink_fe_priv *priv);
-int ralink_acl_v1_insert(struct ralink_fe_priv *priv, struct net_device *owner, u64 cookie, u32 pref, bool nft,
-			const struct ralink_acl_v1_rule *conditions, unsigned int nconditions,
-			enum ralink_acl_v1_action action, u8 up);
-int ralink_acl_v1_delete(struct ralink_fe_priv *priv, struct net_device *owner, u64 cookie);
-int ralink_acl_v1_replace(struct ralink_fe_priv *priv, struct net_device *owner, u64 cookie, u32 pref, bool nft,
-			 const struct ralink_acl_v1_rule *conditions, unsigned int nconditions,
-			 enum ralink_acl_v1_action action, u8 up);
-
-#if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
-int ralink_acl_v1_init(struct ralink_fe_priv *priv);
-void ralink_acl_v1_deinit(struct ralink_fe_priv *priv);
-void ralink_acl_v1_start(struct ralink_fe_priv *priv);
-void ralink_acl_v1_stop(struct ralink_fe_priv *priv);
-#else
-static inline int ralink_acl_v1_init(struct ralink_fe_priv *priv)
-{
-	return 0;
-}
-
-static inline void ralink_acl_v1_deinit(struct ralink_fe_priv *priv) {}
-static inline void ralink_acl_v1_start(struct ralink_fe_priv *priv) {}
-static inline void ralink_acl_v1_stop(struct ralink_fe_priv *priv) {}
-#endif
+static_assert(sizeof(struct ralink_acl_v1_entry) == RALINK_ACL_ENTRY_SIZE);
+static_assert(__alignof__(struct ralink_acl_v1_entry) >= 4);
+static_assert(sizeof(struct ralink_acl_v1_hw_l2_other) == 6);
+static_assert(sizeof(struct ralink_acl_v1_hw_l3_ip) == 6);
+static_assert(sizeof(struct ralink_acl_v1_hw_l3_qos) == 6);
+static_assert(sizeof(struct ralink_acl_v1_hw_l4) == 6);
 
 #endif /* _RALINK_ACL_V1_H_ */

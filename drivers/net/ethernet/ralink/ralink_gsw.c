@@ -841,7 +841,7 @@ static void ralink_gsw_port_tx_init(struct ralink_port *port)
 }
 
 /* Rates are bytes/sec; hardware uses MAN * 10^EXP kbps. */
-int ralink_gsw_set_rate(struct ralink_port *port, bool ingress,
+static int ralink_gsw_set_rate(struct ralink_port *port, bool ingress,
 			 u64 rate, u32 burst)
 {
 	struct ralink_gsw *gsw = port->fe->gsw;
@@ -871,10 +871,20 @@ int ralink_gsw_set_rate(struct ralink_port *port, bool ingress,
 	return 0;
 }
 
+static bool ralink_gsw_rate_supported(struct ralink_port *port)
+{
+	struct ralink_gsw *gsw = port->fe->gsw;
+	u8 id = port->id;
+
+	return gsw && id < 5 && (gsw->user_port_mask & BIT(id)) &&
+	       gsw->ports[id].role == RALINK_GSW_PORT_EPHY;
+}
+
 static int ralink_gsw_add_port(struct ralink_fe_priv *priv,
 			      struct device_node *np, u32 id)
 {
 	struct ralink_gsw *gsw = priv->gsw;
+	const struct ralink_acl_ops *acl = priv->soc->acl_ops;
 	struct phylink_config *config;
 	struct net_device *ndev;
 	struct ralink_port *port;
@@ -907,8 +917,8 @@ static int ralink_gsw_add_port(struct ralink_fe_priv *priv,
 	else
 		snprintf(ndev->name, IFNAMSIZ, "lan%u", id);
 
-	if (ralink_gsw_rate_supported(gsw, id) ||
-	    ralink_acl_v2_supported(gsw, id)) {
+	if (ralink_gsw_rate_supported(port) ||
+	    (acl && acl->supported && acl->supported(port))) {
 		ndev->hw_features |= NETIF_F_HW_TC;
 		ndev->features |= NETIF_F_HW_TC;
 	}
@@ -1008,7 +1018,7 @@ static struct device_node *ralink_gsw_find_node(struct device_node *fe)
 	return np;
 }
 
-int ralink_gsw_init(struct ralink_fe_priv *priv)
+static int ralink_gsw_init(struct ralink_fe_priv *priv)
 {
 	struct device *dev = priv->dev;
 	struct ralink_gsw *gsw;
@@ -1081,13 +1091,18 @@ int ralink_gsw_init(struct ralink_fe_priv *priv)
 		return ret;
 
 	priv->gsw = gsw;
-	ret = ralink_gsw_switchdev_init(priv);
-	if (ret)
-		return ret;
 
-	ret = ralink_acl_v2_init(gsw);
-	if (ret)
-		return ret;
+	if (IS_ENABLED(CONFIG_RALINK_GSW_SWITCHDEV)) {
+		ret = ralink_gsw_switchdev_init(priv);
+		if (ret)
+			return ret;
+	}
+
+	if (IS_ENABLED(CONFIG_RALINK_FE_ACL_V2)) {
+		ret = ralink_acl_v2_init(gsw);
+		if (ret)
+			return ret;
+	}
 
 	ret = ralink_gsw_register_ports(priv);
 	if (ret)
@@ -1095,3 +1110,15 @@ int ralink_gsw_init(struct ralink_fe_priv *priv)
 
 	return 0;
 }
+static void ralink_gsw_deinit(struct ralink_fe_priv *priv)
+{
+	if (IS_ENABLED(CONFIG_RALINK_GSW_SWITCHDEV))
+		ralink_gsw_switchdev_quiesce(priv);
+}
+
+const struct ralink_frontend_ops ralink_gsw_ops = {
+	.init		= ralink_gsw_init,
+	.deinit		= ralink_gsw_deinit,
+	.rate_supported	= ralink_gsw_rate_supported,
+	.set_rate	= ralink_gsw_set_rate,
+};

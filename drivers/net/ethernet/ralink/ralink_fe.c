@@ -913,17 +913,17 @@ static netdev_tx_t ralink_fe_start_xmit(struct sk_buff *skb,
 		goto out;
 	}
 
-	if (IS_ENABLED(CONFIG_RALINK_FE_ESW) && priv->esw &&
-	    !priv->esw->passthrough) {
-		if (ralink_esw_tx_prepare(port, &skb, &base_info))
+	if (priv->tx_prepare) {
+		if (priv->tx_prepare(port, &skb, &base_info))
 			goto drop;
+
 		txinfo = base_info;
 	} else if (ralink_fe_tx_prepare_vlan(priv, &skb, &txinfo, &ref)) {
 		goto drop;
 	}
 
 	if (priv->soc->tx4_port == RALINK_TX4_NONE) {
-		insert_tag = priv->esw && !priv->esw->passthrough &&
+		insert_tag = priv->tx_prepare &&
 			     (base_info & TX4_DMA_INSV);
 		txinfo = 0;
 	} else if (skb->ip_summed == CHECKSUM_PARTIAL) {
@@ -1175,13 +1175,10 @@ static int ralink_fe_start(struct ralink_fe_priv *priv)
 		err = ralink_ppe_start(priv->ppe);
 		if (err)
 			goto err_napi;
-
-		if (priv->gsw)
-			ralink_gsw_ppe_enable(priv->gsw, true);
 	}
 
-	if (!priv->ppe)
-		ralink_acl_v1_start(priv);
+	if (priv->soc->acl_ops && priv->soc->acl_ops->start)
+		priv->soc->acl_ops->start(priv);
 
 	ralink_fe_dma_enable(priv);
 	ralink_fe_irq_enable(priv, priv->irq_mask_all);
@@ -1191,6 +1188,7 @@ static int ralink_fe_start(struct ralink_fe_priv *priv)
 err_napi:
 	if (IS_ENABLED(CONFIG_RALINK_FE_PPE))
 		ralink_ppe_stop(priv->ppe);
+
 	napi_disable(&priv->rx_napi_all);
 	napi_disable(&priv->tx_napi_all);
 err_release_rings:
@@ -1217,9 +1215,6 @@ static void ralink_fe_bql_reset(struct ralink_fe_priv *priv)
 
 static void ralink_fe_stop(struct ralink_fe_priv *priv)
 {
-	if (IS_ENABLED(CONFIG_RALINK_FE_PPE) && priv->ppe && priv->gsw)
-		ralink_gsw_ppe_enable(priv->gsw, false);
-
 	ralink_fe_irq_disable(priv, priv->irq_mask_all);
 
 	synchronize_irq(priv->irq);
@@ -1229,8 +1224,9 @@ static void ralink_fe_stop(struct ralink_fe_priv *priv)
 
 	if (IS_ENABLED(CONFIG_RALINK_FE_PPE) && priv->ppe)
 		ralink_ppe_stop(priv->ppe);
-	if (!priv->ppe)
-		ralink_acl_v1_stop(priv);
+
+	if (priv->soc->acl_ops && priv->soc->acl_ops->stop)
+		priv->soc->acl_ops->stop(priv);
 
 	if (ralink_fe_dma_disable(priv)) {
 		dev_err(priv->dev, "DMA did not stop cleanly\n");
@@ -1497,8 +1493,6 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q,
 	u32 rxinfo2, rxinfo4, len;
 	u8 sp, reason;
 	u16 foe = U16_MAX;
-	bool esw_steering = IS_ENABLED(CONFIG_RALINK_FE_ESW) && priv->esw &&
-			    !priv->esw->passthrough;
 	bool keepalive;
 	int ret = 0;
 
@@ -1510,8 +1504,7 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q,
 	rxinfo4 = READ_ONCE(d->info4);
 	len = RX2_DMA_SDL0_GET(rxinfo2);
 
-	if (unlikely(len < (esw_steering ? VLAN_ETH_HLEN : ETH_HLEN) ||
-		     len > RALINK_FE_MAX_DMA_LEN)) {
+	if (unlikely(len < ETH_ZLEN || len > RALINK_FE_MAX_DMA_LEN)) {
 		ralink_fe_rxq_drop(priv, q, port, state);
 		page = b->page;
 		dma = b->dma;
@@ -1542,33 +1535,28 @@ ralink_fe_rx_consume_one(struct ralink_fe_priv *priv, int q,
 		}
 	}
 
-	/* ESW may need the outer special tag to identify the source port. */
-	if (esw_steering)
-		goto rx_build_skb;
+	/* Resolve the receiving port unless packet-based steering is used. */
+	if (!priv->rx_steer) {
+		if (priv->rx4_sp_direct) {
+			sp = priv->rx4_v2 ?
+				RX4_V2_SP_GET(rxinfo4) :
+				RX4_V1_SP_GET(rxinfo4);
 
-	/* Resolve the receiving port. */
-	if (IS_ENABLED(CONFIG_RALINK_FE_ESW) && priv->esw) {
-		/* The only enabled user port in passthrough is P5. */
-		port = READ_ONCE(priv->ports[5]);
-	} else if (priv->rx4_sp_direct) {
-		sp = priv->rx4_v2 ? RX4_V2_SP_GET(rxinfo4) :
-			   RX4_V1_SP_GET(rxinfo4);
+			port = sp < ARRAY_SIZE(priv->rx_ports) ?
+			       READ_ONCE(priv->rx_ports[sp]) : NULL;
+		} else {
+			port = READ_ONCE(priv->ports[priv->rx_fixed_port]);
+		}
 
-		port = sp < ARRAY_SIZE(priv->rx_ports) ?
-			   READ_ONCE(priv->rx_ports[sp]) : NULL;
-	} else {
-		port = READ_ONCE(priv->ports[0]);
+		if (unlikely(!port || !READ_ONCE(port->active))) {
+			ralink_fe_rxq_drop(priv, q, port, state);
+
+			page = b->page;
+			dma = b->dma;
+			goto rx_rearm;
+		}
 	}
 
-	if (unlikely(!port || !READ_ONCE(port->active))) {
-		ralink_fe_rxq_drop(priv, q, port, state);
-
-		page = b->page;
-		dma = b->dma;
-		goto rx_rearm;
-	}
-
-rx_build_skb:
 	page = page_pool_dev_alloc_pages(ring->pp);
 	if (unlikely(!page)) {
 		ring->rstats.refill_fail++;
@@ -1597,8 +1585,9 @@ rx_build_skb:
 	skb_reserve(skb, RALINK_FE_RX_HEADROOM_BYTES);
 	skb_put(skb, len);
 
-	if (esw_steering) {
-		port = ralink_esw_rx_port(priv, skb);
+	if (priv->rx_steer) {
+		port = priv->rx_steer(priv, skb);
+
 		if (unlikely(!port)) {
 			ralink_fe_rxq_drop(priv, q, port, state);
 
@@ -1608,7 +1597,7 @@ rx_build_skb:
 	}
 
 	if ((rxinfo4 & soc->rx_csum_valid) == soc->rx_csum_valid &&
-		!(rxinfo4 & soc->rx_csum_clear))
+	    !(rxinfo4 & soc->rx_csum_clear))
 		skb->ip_summed = CHECKSUM_UNNECESSARY;
 	else
 		skb_checksum_none_assert(skb);
@@ -2506,10 +2495,15 @@ static int ralink_fe_ppe_probe(struct ralink_fe_priv *priv)
 
 static void ralink_fe_unregister_ports(struct ralink_fe_priv *priv)
 {
+	const struct ralink_frontend_ops *ops = priv->soc->frontend_ops;
+	const struct ralink_acl_ops *acl = priv->soc->acl_ops;
 	int i;
 
-	ralink_gsw_switchdev_quiesce(priv);
-	ralink_esw_switchdev_quiesce(priv);
+	if (acl && acl->unregister_indr)
+		acl->unregister_indr(priv);
+
+	if (ops->deinit)
+		ops->deinit(priv);
 
 	rtnl_lock();
 
@@ -2541,9 +2535,12 @@ static int ralink_fe_probe(struct platform_device *pdev)
 	int err, q;
 
 	soc = of_device_get_match_data(dev);
-	if (!soc || !soc->init)
-		return dev_err_probe(dev, -EINVAL,
-				 "missing match data\n");
+	if (!soc)
+	return -EINVAL;
+
+	if (!soc->frontend_ops)
+		return dev_err_probe(dev, -ENODEV,
+			     "frontend not compiled in\n");
 
 	err = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
 	if (err)
@@ -2649,20 +2646,23 @@ static int ralink_fe_probe(struct platform_device *pdev)
 	if (err)
 		goto err_irq;
 #endif
-
 	/* Policy state has its own lifetime, regardless of FOE allocation. */
-	err = ralink_acl_v1_init(priv);
-	if (err)
-		goto err_irq;
+	if (soc->acl_ops && soc->acl_ops->init) {
+		err = soc->acl_ops->init(priv);
+		if (err)
+			goto err_irq;
+	}
 
 	/* Initialize frontend and register physical netdevs. */
-	err = soc->init(priv);
+	err = soc->frontend_ops->init(priv);
 	if (err)
 		goto err_irq;
 
-	err = ralink_fe_tc_init(priv);
-	if (err)
-		goto err_irq;
+	if (soc->acl_ops && soc->acl_ops->register_indr) {
+		err = soc->acl_ops->register_indr(priv);
+		if (err)
+			goto err_irq;
+	}
 
 	dev_info(dev, "Ralink FE: %u TX rings / %u RX rings\n",
 		 priv->txqs, priv->rxqs);
@@ -2671,7 +2671,9 @@ static int ralink_fe_probe(struct platform_device *pdev)
 
 err_irq:
 	ralink_fe_unregister_ports(priv);
-	ralink_acl_v1_deinit(priv);
+	if (priv->soc->acl_ops && priv->soc->acl_ops->deinit)
+		priv->soc->acl_ops->deinit(priv);
+
 	if (IS_ENABLED(CONFIG_RALINK_FE_PPE)) {
 		ralink_ppe_deinit(priv->ppe);
 		priv->ppe = NULL;
@@ -2694,9 +2696,11 @@ static void ralink_fe_remove(struct platform_device *pdev)
 {
 	struct ralink_fe_priv *priv = platform_get_drvdata(pdev);
 
-	ralink_fe_tc_deinit(priv);
 	ralink_fe_unregister_ports(priv);
-	ralink_acl_v1_deinit(priv);
+
+	if (priv->soc->acl_ops && priv->soc->acl_ops->deinit)
+		priv->soc->acl_ops->deinit(priv);
+
 	if (IS_ENABLED(CONFIG_RALINK_FE_PPE)) {
 		ralink_ppe_deinit(priv->ppe);
 		priv->ppe = NULL;
@@ -2813,7 +2817,7 @@ static const struct ralink_fe_soc_data rt2880_data = {
 	.gdma1_regs = &gdma1_v1_regs,
 	.gdma2_regs = &gdma2_v1_regs,
 
-	.init = ralink_gmac_init,
+	.frontend_ops = RALINK_GMAC_OPS,
 	.num_gmacs = 1,
 	.txqs = 2,
 	.rxqs = 1,
@@ -2831,7 +2835,7 @@ static const struct ralink_fe_soc_data rt2880_data = {
 	.mac_adr_l = 0x002c,
 	.mac_adr_h = 0x0030,
 
-	.has_acl_v1 = true,
+	.acl_ops = RALINK_ACL_V1_OPS,
 	.foe_entries = 1024,
 };
 
@@ -2846,7 +2850,7 @@ static const struct ralink_fe_soc_data rt305x_data = {
 	.gdma1_regs = &gdma1_v1_regs,
 	.gdma2_regs = &gdma2_v1_regs,
 
-	.init = ralink_esw_init,
+	.frontend_ops = RALINK_ESW_OPS,
 	.txqs = 2,
 	.rxqs = 1,
 
@@ -2863,7 +2867,7 @@ static const struct ralink_fe_soc_data rt305x_data = {
 	.mac_adr_l = 0x002c,
 	.mac_adr_h = 0x0030,
 
-	.has_acl_v1 = true,
+	.acl_ops = RALINK_ACL_V1_OPS,
 	.foe_entries = 4096,
 };
 
@@ -2878,7 +2882,7 @@ static const struct ralink_fe_soc_data rt3883_data = {
 	.gdma1_regs = &gdma1_v1_regs,
 	.gdma2_regs = &gdma2_v1_regs,
 
-	.init = ralink_gmac_init,
+	.frontend_ops = RALINK_GMAC_OPS,
 	.num_gmacs = 2,
 	.txqs = 2,
 	.rxqs = 1,
@@ -2897,7 +2901,7 @@ static const struct ralink_fe_soc_data rt3883_data = {
 	.mac_adr_l = 0x002c,
 	.mac_adr_h = 0x0030,
 
-	.has_acl_v1 = true,
+	.acl_ops = RALINK_ACL_V1_OPS,
 	.foe_entries = 4096,
 };
 
@@ -2910,7 +2914,7 @@ static const struct ralink_fe_soc_data rt5350_data = {
 	.pdma_sched_regs = &pdmav2_sched_regs,
 	.sdm_regs = &sdm_regs,
 
-	.init = ralink_esw_init,
+	.frontend_ops = RALINK_ESW_OPS,
 	.txqs = 4,
 	.rxqs = 2,
 
@@ -2941,7 +2945,7 @@ static const struct ralink_fe_soc_data mt7620_data = {
 	.gdma1_regs = &mt7620_gdma_regs,
 	.gdma2_regs = &mt7620_gdma2_regs,
 
-	.init = ralink_gsw_init,
+	.frontend_ops = RALINK_GSW_OPS,
 	.txqs = 4,
 	.rxqs = 2,
 
@@ -2962,6 +2966,7 @@ static const struct ralink_fe_soc_data mt7620_data = {
 	.mac_adr_l = 0x13fe4,
 	.mac_adr_h = 0x13ff8,
 
+	.acl_ops = RALINK_ACL_V2_OPS,
 	.foe_entries = 4096,
 };
 
@@ -2974,7 +2979,7 @@ static const struct ralink_fe_soc_data mt76x8_data = {
 	.pdma_sched_regs = &pdmav2_sched_regs,
 	.sdm_regs = &sdm_regs,
 
-	.init = ralink_esw_init,
+	.frontend_ops = RALINK_ESW_OPS,
 	.txqs = 2,
 	.rxqs = 2,
 

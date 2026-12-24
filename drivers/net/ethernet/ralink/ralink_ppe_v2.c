@@ -10,6 +10,9 @@
 #include "ralink_ppe_v2_foe.h"
 #include "ralink_ppe_v2_regs.h"
 
+#include "ralink_fe.h"
+#include "ralink_gsw.h"
+
 /*
  * HNATv2 policy defaults.
  *
@@ -238,6 +241,22 @@ static void ralink_ppe_v2_disable_flows(struct ralink_ppe *ppe)
 	ralink_ppe_w32(ppe, RALINK_V2_REG_PPE_FLOW_CFG, 0);
 }
 
+static int ralink_ppe_v2_start(struct ralink_ppe *ppe)
+{
+	if (!ppe->fe->gsw)
+		return -ENODEV;
+
+	ralink_gsw_ppe_enable(ppe->fe->gsw, true);
+
+	return 0;
+}
+
+static void ralink_ppe_v2_stop(struct ralink_ppe *ppe)
+{
+	if (ppe->fe->gsw)
+		ralink_gsw_ppe_enable(ppe->fe->gsw, false);
+}
+
 static int ralink_ppe_v2_hw_init(struct ralink_ppe *ppe)
 {
 	struct ralink_ppe_v2_foe_config cfg;
@@ -323,17 +342,10 @@ static void ralink_ppe_v2_hw_deinit(struct ralink_ppe *ppe)
 const struct ralink_ppe_ops ralink_ppe_v2_ops = {
 	.init			= ralink_ppe_v2_hw_init,
 	.deinit			= ralink_ppe_v2_hw_deinit,
-
-	/*
-	 * PPEv2 remains valid for the FE/PPE device lifetime. The GSW-side
-	 * P7/TPF/ACL path owns ingress gating.
-	 */
-	.start			= NULL,
-	.stop			= NULL,
-
+	.start			= ralink_ppe_v2_start,
+	.stop			= ralink_ppe_v2_stop,
 	.offload		= &ralink_ppe_v2_offload_ops,
 	.foe_entry_size		= sizeof(struct ralink_ppe_v2_foe_entry),
-
 	.cpu_reason_unbind_rate	= RALINK_PPE_V2_REASON_HIT_UNBIND_RATE_REACH,
 	.cpu_reason_keepalive	= RALINK_PPE_V2_REASON_HIT_BIND_KA_DUP_OLD_HDR,
 	.cpu_reason_force_cpu	= RALINK_PPE_V2_REASON_HIT_BIND_FORCE_TO_CPU,

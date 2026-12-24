@@ -2,14 +2,17 @@
 /* Ralink FE v1 pre-ACL; independent of the FOE/NAT table. */
 #include <linux/bits.h>
 #include <linux/bitfield.h>
+#include <linux/device.h>
 #include <linux/errno.h>
 #include <linux/err.h>
-#include <linux/device.h>
 #include <linux/etherdevice.h>
 #include <linux/kernel.h>
-#include <linux/slab.h>
 #include <linux/list.h>
+#include <linux/rtnetlink.h>
+#include <linux/slab.h>
 #include <linux/build_bug.h>
+#include <net/flow_offload.h>
+#include <net/pkt_cls.h>
 
 #include "ralink_fe.h"
 #include "ralink_esw.h"
@@ -27,7 +30,7 @@ static const struct ralink_acl_v1_layout ralink_acl_v1_layout = {
 	.pre_meter    = { .start = 384, .end = 416 },
 	.pre_account  = { .start = 416, .end = 448 },
 	.post_meter   = { .start = 448, .end = 480 },
-	.post_account = { .start = 480, .end = 512 },
+	.post_account = { .start = 480, .end = 511 },
 };
 
 static void ralink_acl_v1_set_range(struct ralink_fe_priv *priv, u16 start, u16 end)
@@ -252,12 +255,6 @@ static void ralink_acl_v1_write_entry(struct ralink_fe_priv *priv, u16 slot,
 	u32 reg = RALINK_REG_POLICY_TABLE + (u32)slot * sizeof(*entry);
 	__le32 words[2];
 
-	static_assert(sizeof(struct ralink_acl_v1_entry) == RALINK_ACL_ENTRY_SIZE);
-	static_assert(__alignof__(struct ralink_acl_v1_entry) >= 4);
-	static_assert(sizeof(struct ralink_acl_v1_hw_l2_other) == 6);
-	static_assert(sizeof(struct ralink_acl_v1_hw_l3_ip) == 6);
-	static_assert(sizeof(struct ralink_acl_v1_hw_l3_qos) == 6);
-	static_assert(sizeof(struct ralink_acl_v1_hw_l4) == 6);
 	/* Aligned entry; memcpy avoids strict-aliasing violations. */
 
 	memcpy(words, entry, sizeof(words));
@@ -287,7 +284,7 @@ static void ralink_acl_v1_write_entries(struct ralink_fe_priv *priv, u16 slot,
 }
 
 /* The list is authoritative and already sorted by TC preference. */
-void ralink_acl_v1_rebuild(struct ralink_fe_priv *priv)
+static void ralink_acl_v1_rebuild(struct ralink_fe_priv *priv)
 {
 	struct ralink_acl_v1_state *acl = priv->acl_v1;
 	struct ralink_acl_v1_node *node;
@@ -371,7 +368,7 @@ static void ralink_acl_v1_free_node(struct ralink_acl_v1_node *node)
 	kfree(node);
 }
 
-int ralink_acl_v1_insert(struct ralink_fe_priv *priv, struct net_device *owner, u64 cookie, u32 pref, bool nft,
+static int ralink_acl_v1_insert(struct ralink_fe_priv *priv, struct net_device *owner, u64 cookie, u32 pref, bool nft,
 		     const struct ralink_acl_v1_rule *conditions, unsigned int n,
 		     enum ralink_acl_v1_action action, u8 up)
 {
@@ -419,7 +416,7 @@ int ralink_acl_v1_insert(struct ralink_fe_priv *priv, struct net_device *owner, 
 	return 0;
 }
 
-int ralink_acl_v1_delete(struct ralink_fe_priv *priv, struct net_device *owner, u64 cookie)
+static int ralink_acl_v1_delete(struct ralink_fe_priv *priv, struct net_device *owner, u64 cookie)
 {
 	struct ralink_acl_v1_state *acl = priv->acl_v1;
 	struct ralink_acl_v1_node *node;
@@ -438,7 +435,7 @@ int ralink_acl_v1_delete(struct ralink_fe_priv *priv, struct net_device *owner, 
 	return 0;
 }
 
-int ralink_acl_v1_replace(struct ralink_fe_priv *priv, struct net_device *owner, u64 cookie, u32 pref, bool nft,
+static int ralink_acl_v1_replace(struct ralink_fe_priv *priv, struct net_device *owner, u64 cookie, u32 pref, bool nft,
 		      const struct ralink_acl_v1_rule *conditions, unsigned int n,
 		      enum ralink_acl_v1_action action, u8 up)
 {
@@ -475,12 +472,9 @@ int ralink_acl_v1_replace(struct ralink_fe_priv *priv, struct net_device *owner,
 	return 0;
 }
 
-int ralink_acl_v1_init(struct ralink_fe_priv *priv)
+static int ralink_acl_v1_init(struct ralink_fe_priv *priv)
 {
 	struct ralink_acl_v1_state *acl;
-
-	if (!priv->soc->has_acl_v1)
-		return 0;
 
 	BUILD_BUG_ON(2 * RALINK_ACL_V1_CAPACITY != 384);
 	BUILD_BUG_ON(RALINK_ACL_POLICY_SLOTS != 512);
@@ -525,7 +519,7 @@ static void ralink_acl_v1_set_gdma_fwd(struct ralink_fe_priv *priv, bool enable)
 			      RALINK_GDM_ALL_FRC_MASK, val);
 }
 
-void ralink_acl_v1_start(struct ralink_fe_priv *priv)
+static void ralink_acl_v1_start(struct ralink_fe_priv *priv)
 {
 	u32 val = RALINK_PPE_GLO_EN | FIELD_PREP(RALINK_PPE_RED_MODE_MASK, 1);
 
@@ -546,7 +540,7 @@ void ralink_acl_v1_start(struct ralink_fe_priv *priv)
 	ralink_acl_v1_set_gdma_fwd(priv, true);
 }
 
-void ralink_acl_v1_stop(struct ralink_fe_priv *priv)
+static void ralink_acl_v1_stop(struct ralink_fe_priv *priv)
 {
 	if (!priv->acl_v1 || priv->ppe)
 		return;
@@ -555,7 +549,7 @@ void ralink_acl_v1_stop(struct ralink_fe_priv *priv)
 	ralink_fe_m32(priv, RALINK_REG_PPE_GLO_CFG, RALINK_PPE_GLO_EN, 0);
 }
 
-void ralink_acl_v1_deinit(struct ralink_fe_priv *priv)
+static void ralink_acl_v1_deinit(struct ralink_fe_priv *priv)
 {
 	struct ralink_acl_v1_state *acl = priv->acl_v1;
 	struct ralink_acl_v1_node *node, *tmp;
@@ -576,3 +570,536 @@ void ralink_acl_v1_deinit(struct ralink_fe_priv *priv)
 	acl->initialized = false;
 	priv->acl_v1 = NULL;
 }
+
+struct ralink_acl_v1_flower {
+	u8 ingress_port;
+	u16 vid;
+	bool match_vid;
+	struct ralink_acl_v1_rule cond[RALINK_ACL_V1_MAX_CONDITIONS];
+	unsigned int n;
+	enum ralink_acl_v1_action action;
+	u8 up;
+};
+
+static struct ralink_acl_v1_rule *ralink_acl_v1_flower_add(struct ralink_acl_v1_flower *f,
+					   enum ralink_acl_v1_type type, u8 dir)
+{
+	struct ralink_acl_v1_rule *r;
+
+	if (f->n == ARRAY_SIZE(f->cond))
+		return NULL;
+	r = &f->cond[f->n++];
+	memset(r, 0, sizeof(*r));
+	r->type = type;
+	r->dir = dir;
+	r->equal = true;
+	r->ingress_port = f->ingress_port;
+
+	return r;
+}
+
+static bool ralink_acl_v1_prefix(const u8 *mask, unsigned int len, u8 *prefix)
+{
+	unsigned int i;
+	bool zero = false;
+	u8 bit;
+
+	*prefix = 0;
+
+	for (i = 0; i < len; i++) {
+		for (bit = 0x80; bit; bit >>= 1) {
+			if (!(mask[i] & bit)) {
+				zero = true;
+				continue;
+			}
+
+			if (zero)
+				return false;
+
+			(*prefix)++;
+		}
+	}
+
+	return true;
+}
+
+static int ralink_acl_v1_flower_parse(struct flow_rule *rule,
+				  struct ralink_acl_v1_flower *f)
+{
+	struct flow_match_basic basic;
+	struct flow_match_eth_addrs eth;
+	struct flow_match_ipv4_addrs ip4;
+	struct flow_match_ports ports;
+	struct flow_match_ip ip;
+	struct flow_match_control control;
+	struct ralink_acl_v1_rule *r;
+	const struct flow_action_entry *act;
+	const u64 supported_keys =
+		BIT_ULL(FLOW_DISSECTOR_KEY_CONTROL) |
+		BIT_ULL(FLOW_DISSECTOR_KEY_BASIC) |
+		BIT_ULL(FLOW_DISSECTOR_KEY_ETH_ADDRS) |
+		BIT_ULL(FLOW_DISSECTOR_KEY_IPV4_ADDRS) |
+		BIT_ULL(FLOW_DISSECTOR_KEY_IP) |
+		BIT_ULL(FLOW_DISSECTOR_KEY_PORTS);
+	u8 prefix, proto = 0;
+
+	/* Reject unknown keys before translating any supported match. */
+	if (rule->match.dissector->used_keys & ~supported_keys)
+		return -EOPNOTSUPP;
+
+	/* An IP-protocol flower rule must not match a non-IP Ethernet frame. */
+	r = ralink_acl_v1_flower_add(f, RALINK_ACL_V1_L2, RALINK_ACL_V1_L2_OTHER);
+	if (!r)
+		return -ENOSPC;
+	r->key.l2_other.match_ethertype = true;
+	r->key.l2_other.ethertype_or_ppp_proto = ETH_P_IP;
+	r->key.l2_other.match_vid = f->match_vid;
+	r->key.l2_other.vid = f->vid;
+
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL)) {
+		flow_rule_match_control(rule, &control);
+
+		if (control.mask->flags || control.mask->thoff)
+			return -EOPNOTSUPP;
+
+		if (control.mask->addr_type &&
+		    (control.mask->addr_type != 0xffff ||
+		     control.key->addr_type != FLOW_DISSECTOR_KEY_IPV4_ADDRS))
+			return -EOPNOTSUPP;
+	}
+
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_BASIC)) {
+		flow_rule_match_basic(rule, &basic);
+
+		if (basic.mask->n_proto &&
+		    (basic.mask->n_proto != htons(0xffff) ||
+		     basic.key->n_proto != htons(ETH_P_IP)))
+			return -EOPNOTSUPP;
+		if (basic.mask->ip_proto) {
+			if (basic.mask->ip_proto != 0xff)
+				return -EOPNOTSUPP;
+			proto = basic.key->ip_proto;
+			r = ralink_acl_v1_flower_add(f, RALINK_ACL_V1_L4,
+						 RALINK_ACL_V1_L4_ANY);
+			if (!r)
+				return -ENOSPC;
+			r->key.l4.proto = RALINK_ACL_V1_L4_IP_PROTO;
+			r->key.l4.ip_proto = proto;
+		}
+	}
+
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_ETH_ADDRS)) {
+		flow_rule_match_eth_addrs(rule, &eth);
+
+		if (!is_zero_ether_addr(eth.mask->src)) {
+			if (!is_broadcast_ether_addr(eth.mask->src))
+				return -EOPNOTSUPP;
+			r = ralink_acl_v1_flower_add(f, RALINK_ACL_V1_L2,
+						 RALINK_ACL_V1_L2_SMAC);
+			if (!r)
+				return -ENOSPC;
+			ether_addr_copy(r->key.mac, eth.key->src);
+		}
+		if (!is_zero_ether_addr(eth.mask->dst)) {
+			if (!is_broadcast_ether_addr(eth.mask->dst))
+				return -EOPNOTSUPP;
+			r = ralink_acl_v1_flower_add(f, RALINK_ACL_V1_L2,
+						 RALINK_ACL_V1_L2_DMAC);
+			if (!r)
+				return -ENOSPC;
+			ether_addr_copy(r->key.mac, eth.key->dst);
+		}
+	}
+
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IPV4_ADDRS)) {
+		flow_rule_match_ipv4_addrs(rule, &ip4);
+
+		if (!ralink_acl_v1_prefix((const u8 *)&ip4.mask->src, 4, &prefix))
+			return -EOPNOTSUPP;
+		if (prefix) {
+			r = ralink_acl_v1_flower_add(f, RALINK_ACL_V1_L3,
+						 RALINK_ACL_V1_L3_SIP);
+			if (!r)
+				return -ENOSPC;
+			r->key.l3_ip.addr = ntohl(ip4.key->src);
+			r->key.l3_ip.prefix_len = prefix;
+			r->key.l3_ip.ipv4 = true;
+		}
+		if (!ralink_acl_v1_prefix((const u8 *)&ip4.mask->dst, 4, &prefix))
+			return -EOPNOTSUPP;
+		if (prefix) {
+			r = ralink_acl_v1_flower_add(f, RALINK_ACL_V1_L3,
+						 RALINK_ACL_V1_L3_DIP);
+			if (!r)
+				return -ENOSPC;
+			r->key.l3_ip.addr = ntohl(ip4.key->dst);
+			r->key.l3_ip.prefix_len = prefix;
+			r->key.l3_ip.ipv4 = true;
+		}
+	}
+
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IP)) {
+		flow_rule_match_ip(rule, &ip);
+
+		if (ip.mask->ttl ||
+		    (ip.mask->tos && ip.mask->tos != 0xff &&
+		     ip.mask->tos != 0xfc))
+			return -EOPNOTSUPP;
+
+		if (ip.mask->tos) {
+			r = ralink_acl_v1_flower_add(f, RALINK_ACL_V1_L3,
+						 RALINK_ACL_V1_L3_QOS);
+			if (!r)
+				return -ENOSPC;
+			r->key.l3_qos.tos_start = ip.key->tos & ip.mask->tos;
+			r->key.l3_qos.tos_end = r->key.l3_qos.tos_start |
+						(u8)~ip.mask->tos;
+			r->key.l3_qos.ipv4 = true;
+		}
+	}
+
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PORTS)) {
+		flow_rule_match_ports(rule, &ports);
+
+		if (proto != IPPROTO_TCP && proto != IPPROTO_UDP)
+			return -EOPNOTSUPP;
+		if (ports.mask->src && ports.mask->src != htons(0xffff))
+			return -EOPNOTSUPP;
+		if (ports.mask->dst && ports.mask->dst != htons(0xffff))
+			return -EOPNOTSUPP;
+		if (ports.mask->src) {
+			r = ralink_acl_v1_flower_add(f, RALINK_ACL_V1_L4,
+						 RALINK_ACL_V1_L4_SPORT);
+			if (!r)
+				return -ENOSPC;
+			r->key.l4.start = ntohs(ports.key->src);
+			r->key.l4.end = r->key.l4.start;
+			r->key.l4.proto = proto == IPPROTO_TCP ?
+				RALINK_ACL_V1_L4_TCP : RALINK_ACL_V1_L4_UDP;
+		}
+		if (ports.mask->dst) {
+			r = ralink_acl_v1_flower_add(f, RALINK_ACL_V1_L4,
+						 RALINK_ACL_V1_L4_DPORT);
+			if (!r)
+				return -ENOSPC;
+			r->key.l4.start = ntohs(ports.key->dst);
+			r->key.l4.end = r->key.l4.start;
+			r->key.l4.proto = proto == IPPROTO_TCP ?
+				RALINK_ACL_V1_L4_TCP : RALINK_ACL_V1_L4_UDP;
+		}
+	}
+
+	if (rule->action.num_entries != 1)
+		return -EOPNOTSUPP;
+
+	act = &rule->action.entries[0];
+	switch (act->id) {
+	case FLOW_ACTION_DROP:
+		f->action = RALINK_ACL_V1_ACTION_DROP;
+		break;
+	case FLOW_ACTION_PRIORITY:
+		if (act->priority > 7)
+			return -EOPNOTSUPP;
+		f->action = RALINK_ACL_V1_ACTION_PRIORITY;
+		f->up = act->priority;
+		break;
+	default:
+		return -EOPNOTSUPP;
+	}
+
+	return 0;
+}
+
+/* PN selects the FE ingress; ESW steering uses the outer VID. */
+static int ralink_acl_v1_domain(struct ralink_port *port,
+				struct ralink_acl_v1_flower *f)
+{
+	struct ralink_esw *esw = port->fe->esw;
+
+	f->ingress_port = esw ? 1 : port->sp;
+	if (!f->ingress_port || f->ingress_port >= RALINK_ACL_PN_DONT_CARE)
+		return -EOPNOTSUPP;
+
+	if (!esw || esw->passthrough)
+		return 0;
+
+	if (port->id >= RALINK_ESW_CPU_PORT ||
+	    !(esw->user_port_mask & BIT(port->id)) ||
+	    netif_is_bridge_port(port->ndev))
+		return -EOPNOTSUPP;
+
+	f->match_vid = true;
+	f->vid = RALINK_ESW_PORT_VID(port->id);
+	return 0;
+}
+
+static int ralink_acl_v1_flower_owner(struct ralink_fe_priv *priv,
+				  struct net_device *owner,
+				  struct ralink_port *port, bool nft,
+				  struct flow_cls_offload *cls)
+{
+	struct ralink_acl_v1_state *acl = priv->acl_v1;
+	struct ralink_acl_v1_flower f = {};
+	struct flow_rule *rule;
+	int err;
+
+	if (!acl)
+		return -EOPNOTSUPP;
+
+	if (cls->command == FLOW_CLS_DESTROY) {
+		mutex_lock(&acl->lock);
+		err = ralink_acl_v1_delete(priv, owner, cls->cookie);
+		mutex_unlock(&acl->lock);
+		return err;
+	}
+
+	if (cls->command != FLOW_CLS_REPLACE ||
+	    cls->common.protocol != htons(ETH_P_IP) ||
+	    cls->common.chain_index ||
+	    (port && !tc_can_offload(owner)))
+		return -EOPNOTSUPP;
+
+	if (port)
+		err = ralink_acl_v1_domain(port, &f);
+#if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
+	else {
+		err = ralink_esw_acl_bridge_vid(priv, owner, &f.vid);
+		f.ingress_port = 1;
+		f.match_vid = true;
+	}
+#else
+	else
+		err = -EOPNOTSUPP;
+#endif
+	if (err)
+		return err;
+
+	rule = flow_cls_offload_flow_rule(cls);
+	err = ralink_acl_v1_flower_parse(rule, &f);
+	if (err)
+		return err;
+
+	mutex_lock(&acl->lock);
+	err = ralink_acl_v1_replace(priv, owner, cls->cookie,
+				cls->common.prio, nft, f.cond, f.n, f.action, f.up);
+	if (err == -ENOENT)
+		err = ralink_acl_v1_insert(priv, owner, cls->cookie,
+				       cls->common.prio, nft, f.cond, f.n,
+				       f.action, f.up);
+	mutex_unlock(&acl->lock);
+
+	return err;
+}
+
+static bool ralink_acl_v1_supported(struct ralink_port *port)
+{
+	struct ralink_acl_v1_flower fdom = {};
+
+	return port->fe->acl_v1 &&
+	       !ralink_acl_v1_domain(port, &fdom);
+}
+
+static int ralink_acl_v1_flower(struct ralink_port *port,
+			       struct flow_cls_offload *cls, bool nft)
+{
+	return ralink_acl_v1_flower_owner(port->fe, port->ndev,
+					port, nft, cls);
+}
+
+#if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
+struct ralink_acl_v1_indr {
+	struct ralink_fe_priv *priv;
+	struct net_device *dev;
+	bool nft;
+};
+
+static LIST_HEAD(ralink_fe_indr_block_list);
+
+static int ralink_acl_v1_indr_flower(enum tc_setup_type type,
+				   void *type_data, void *cb_priv)
+{
+	struct ralink_acl_v1_indr *ctx = cb_priv;
+
+	if (type != TC_SETUP_CLSFLOWER)
+		return -EOPNOTSUPP;
+
+	return ralink_acl_v1_flower_owner(ctx->priv, ctx->dev, NULL,
+					 ctx->nft, type_data);
+}
+
+static void ralink_acl_v1_indr_release(void *cb_priv)
+{
+	struct ralink_acl_v1_indr *ctx = cb_priv;
+
+	dev_put(ctx->dev);
+	kfree(ctx);
+}
+
+static int ralink_acl_v1_indr_cb(struct net_device *dev, struct Qdisc *sch,
+			void *cb_priv, enum tc_setup_type type,
+			void *type_data, void *data,
+			void (*cleanup)(struct flow_block_cb *block_cb))
+{
+	struct ralink_fe_priv *priv = cb_priv;
+	struct flow_block_offload *f = type_data;
+	struct flow_block_cb *block_cb;
+	struct ralink_acl_v1_indr *ctx;
+	u16 vid;
+
+	if (!dev || !netif_is_bridge_master(dev) || type != TC_SETUP_BLOCK ||
+	    !f || f->binder_type != FLOW_BLOCK_BINDER_TYPE_CLSACT_INGRESS)
+		return -EOPNOTSUPP;
+
+	f->driver_block_list = &ralink_fe_indr_block_list;
+	switch (f->command) {
+	case FLOW_BLOCK_BIND:
+		if (f->block_shared || ralink_esw_acl_bridge_vid(priv, dev, &vid))
+			return -EOPNOTSUPP;
+		if (flow_block_cb_is_busy(ralink_acl_v1_indr_flower, data,
+					  &ralink_fe_indr_block_list))
+			return -EBUSY;
+		ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
+		if (!ctx)
+			return -ENOMEM;
+		ctx->priv = priv;
+		ctx->dev = dev;
+		ctx->nft = !sch;
+		dev_hold(dev);
+		block_cb = flow_indr_block_cb_alloc(ralink_acl_v1_indr_flower, data,
+				ctx, ralink_acl_v1_indr_release, f, dev, sch, data,
+				priv, cleanup);
+		if (IS_ERR(block_cb)) {
+			ralink_acl_v1_indr_release(ctx);
+			return PTR_ERR(block_cb);
+		}
+		flow_block_cb_add(block_cb, f);
+		list_add_tail(&block_cb->driver_list, &ralink_fe_indr_block_list);
+		return 0;
+	case FLOW_BLOCK_UNBIND:
+		block_cb = flow_block_cb_lookup(f->block, ralink_acl_v1_indr_flower, data);
+		if (!block_cb)
+			return -ENOENT;
+		ctx = flow_block_cb_priv(block_cb);
+		if (ctx->priv != priv)
+			return -ENOENT;
+		flow_indr_block_cb_remove(block_cb, f);
+		list_del(&block_cb->driver_list);
+		return 0;
+	default:
+		return -EOPNOTSUPP;
+	}
+}
+
+static int ralink_acl_v1_register_indr(struct ralink_fe_priv *priv)
+{
+	struct ralink_acl_v1_state *acl = priv->acl_v1;
+	int err;
+
+	if (!acl || !priv->esw || priv->esw->passthrough)
+		return 0;
+
+	err = flow_indr_dev_register(ralink_acl_v1_indr_cb, priv);
+	if (!err)
+		acl->indr_registered = true;
+
+	return err;
+}
+
+static void ralink_acl_v1_unregister_indr(struct ralink_fe_priv *priv)
+{
+	struct ralink_acl_v1_state *acl = priv->acl_v1;
+
+	if (!acl || !acl->indr_registered)
+		return;
+
+	flow_indr_dev_unregister(ralink_acl_v1_indr_cb, priv,
+				 ralink_acl_v1_indr_release);
+
+	acl->indr_registered = false;
+}
+
+static void ralink_acl_v1_bridge_refresh(struct ralink_fe_priv *priv)
+{
+	struct ralink_acl_v1_state *acl = priv->acl_v1;
+	struct ralink_acl_v1_node *node;
+	bool changed = false;
+
+	if (!acl)
+		return;
+
+	mutex_lock(&acl->lock);
+
+	list_for_each_entry(node, &acl->rules, list) {
+		u16 vid, flags, next;
+		bool suspended;
+
+		if (!netif_is_bridge_master(node->owner))
+			continue;
+
+		suspended = ralink_esw_acl_bridge_vid(priv,
+						    node->owner, &vid) != 0;
+		if (node->suspended != suspended) {
+			node->suspended = suspended;
+			changed = true;
+		}
+
+		if (suspended)
+			continue;
+
+		flags = le16_to_cpu(node->entries[0].payload.l2_other.flags_vid);
+		next = (flags & ~RALINK_ACL_L2_VID) |
+		       FIELD_PREP(RALINK_ACL_L2_VID, vid);
+
+		if (flags != next) {
+			node->entries[0].payload.l2_other.flags_vid =
+				cpu_to_le16(next);
+			changed = true;
+		}
+	}
+
+	if (changed)
+		ralink_acl_v1_rebuild(priv);
+
+	mutex_unlock(&acl->lock);
+}
+
+static bool ralink_acl_v1_port_has_rules(struct ralink_port *port)
+{
+	struct ralink_acl_v1_state *acl = port->fe->acl_v1;
+	struct ralink_acl_v1_node *rule;
+	bool found = false;
+
+	if (!acl)
+		return false;
+
+	mutex_lock(&acl->lock);
+
+	list_for_each_entry(rule, &acl->rules, list) {
+		if (rule->owner == port->ndev) {
+			found = true;
+			break;
+		}
+	}
+
+	mutex_unlock(&acl->lock);
+
+	return found;
+}
+#endif
+
+const struct ralink_acl_ops ralink_acl_v1_ops = {
+	.init			= ralink_acl_v1_init,
+	.deinit			= ralink_acl_v1_deinit,
+	.start			= ralink_acl_v1_start,
+	.stop			= ralink_acl_v1_stop,
+
+	.supported		= ralink_acl_v1_supported,
+	.flower			= ralink_acl_v1_flower,
+
+#if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
+	.register_indr		= ralink_acl_v1_register_indr,
+	.unregister_indr	= ralink_acl_v1_unregister_indr,
+	.bridge_refresh	= ralink_acl_v1_bridge_refresh,
+	.port_has_rules	= ralink_acl_v1_port_has_rules,
+#endif
+};

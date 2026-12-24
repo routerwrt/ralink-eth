@@ -32,14 +32,19 @@ config RALINK_FE_DMA_STATS
 	  Collect and expose per-ring PDMA statistics through ethtool.
 	  Useful for driver debugging and performance analysis.
 
+config RALINK_FE_GMAC
+	bool
+	depends on NET_RALINK
+	default y if SOC_RT288X || SOC_RT3883
+
 config RALINK_FE_ESW
-	bool "Ralink embedded switch (ESW) support"
+	bool "Ralink embedded switch (ESW) support" if SOC_MT7620
 	depends on NET_RALINK
 	depends on SOC_RT305X || SOC_MT7620
-	default y if SOC_RT305X
+	default y
 		help
 	  Support the integrated Ethernet switch found in the Ralink
-	  RT305x and RT5350, and MediaTek MT76x8 SoC families.
+	  RT305x, RT5350 and MediaTek MT76x8 SoC families.
 
 	  Switch ports are exposed as independent network interfaces
 	  and can be configured using standard Linux networking tools.
@@ -58,8 +63,7 @@ config RALINK_ESW_SWITCHDEV
 
 config RALINK_FE_GSW
 	bool "Ralink gigabit switch (GSW) support"
-	depends on NET_RALINK
-	depends on SOC_MT7620
+	depends on NET_RALINK && SOC_MT7620
 	default y
 	help
 	  Support the integrated switch found in the MediaTek MT7620
@@ -123,7 +127,7 @@ config RALINK_FE_PPE_V1
 
 config RALINK_FE_PPE_V2
 	bool
-	depends on RALINK_FE_PPE
+	depends on RALINK_FE_PPE && RALINK_FE_GSW
 	default y if SOC_MT7620
 
 endif # NET_VENDOR_RALINK

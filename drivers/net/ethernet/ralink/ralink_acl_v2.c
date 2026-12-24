@@ -12,19 +12,19 @@
 #include "ralink_gsw.h"
 #include "ralink_acl_v2.h"
 
-#define RALINK_ACL_V2_PATTERNS	64
+#define RALINK_ACL_V2_PATTERNS		64
 #define RALINK_ACL_V2_RULES		32
 /* Reserve a disabled pattern for unused rule masks (never use zero mask). */
-#define RALINK_ACL_V2_UNUSED	63
-#define RALINK_ACL_V2_MAX_WORDS	16
+#define RALINK_ACL_V2_UNUSED		63
+#define RALINK_ACL_V2_MAX_WORDS		16
 #define RALINK_ACL_V2_EN		BIT(19)
 #define RALINK_ACL_V2_OFFSET_TYPE	GENMASK(18, 16)
 #define RALINK_ACL_V2_SP		GENMASK(15, 8)
-#define RALINK_ACL_V2_OFFSET	GENMASK(7, 1)
-#define RALINK_ACL_V2_PORT_FW	GENMASK(2, 0)
+#define RALINK_ACL_V2_OFFSET		GENMASK(7, 1)
+#define RALINK_ACL_V2_PORT_FW		GENMASK(2, 0)
 #define RALINK_ACL_V2_UP		GENMASK(6, 4)
 #define RALINK_ACL_V2_DROP		7
-#define RALINK_ACL_V2_PCR_EN	BIT(10)
+#define RALINK_ACL_V2_PCR_EN		BIT(10)
 
 enum ralink_acl_v2_offset {
 	RALINK_ACL_V2_MAC = 0,
@@ -52,10 +52,12 @@ struct ralink_acl_v2_state {
 	bool failed;
 };
 
-bool ralink_acl_v2_supported(struct ralink_gsw *gsw, u8 port)
+static bool ralink_acl_v2_supported(struct ralink_port *port)
 {
-	return gsw && gsw->acl_v2 && port < 6 &&
-	       (gsw->user_port_mask & BIT(port));
+	struct ralink_gsw *gsw = port->fe->gsw;
+
+	return gsw && gsw->acl_v2 && port->id < 6 &&
+	       (gsw->user_port_mask & BIT(port->id));
 }
 
 static int ralink_acl_v2_word(struct ralink_acl_v2_rule *r, u8 type, u8 offset,
@@ -378,7 +380,8 @@ static void ralink_acl_v2_insert(struct ralink_acl_v2_state *acl,
 	list_add_tail(&r->list, &acl->rules);
 }
 
-int ralink_acl_v2_flower(struct ralink_port *port, struct flow_cls_offload *cls)
+static int ralink_acl_v2_flower(struct ralink_port *port,
+			       struct flow_cls_offload *cls, bool nft)
 {
 	struct ralink_gsw *gsw = port->fe->gsw;
 	struct ralink_acl_v2_rule *r, *old = NULL, *new = NULL;
@@ -386,8 +389,9 @@ int ralink_acl_v2_flower(struct ralink_port *port, struct flow_cls_offload *cls)
 	unsigned int n = 0, patterns = 0;
 	int err;
 
-	if (!ralink_acl_v2_supported(gsw, port->id))
+	if (!ralink_acl_v2_supported(port))
 		return -EOPNOTSUPP;
+
 	if (cls->command == FLOW_CLS_REPLACE) {
 		if (cls->common.chain_index || !tc_can_offload(port->ndev))
 			return -EOPNOTSUPP;
@@ -479,3 +483,19 @@ int ralink_acl_v2_init(struct ralink_gsw *gsw)
 	ralink_acl_v2_ports(gsw, 0);
 	return devm_add_action_or_reset(gsw->dev, ralink_acl_v2_release, gsw);
 }
+
+static void ralink_acl_v2_deinit(struct ralink_fe_priv *priv)
+{
+	struct ralink_gsw *gsw = priv->gsw;
+
+	if (gsw && gsw->acl_v2)
+		devm_release_action(gsw->dev,
+				    ralink_acl_v2_release, gsw);
+}
+
+const struct ralink_acl_ops ralink_acl_v2_ops = {
+	.init		= NULL, /* Initialized by GSW. */
+	.deinit		= ralink_acl_v2_deinit,
+	.supported	= ralink_acl_v2_supported,
+	.flower		= ralink_acl_v2_flower,
+};

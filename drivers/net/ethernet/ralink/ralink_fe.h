@@ -346,11 +346,75 @@ struct ralink_fe_priv;
 struct ralink_acl_v1_state;
 struct ralink_gsw;
 struct ralink_esw;
+struct ralink_port;
+struct flow_cls_offload;
+
+struct ralink_acl_ops {
+	int (*init)(struct ralink_fe_priv *priv);
+	void (*deinit)(struct ralink_fe_priv *priv);
+
+	void (*start)(struct ralink_fe_priv *priv);
+	void (*stop)(struct ralink_fe_priv *priv);
+
+	bool (*supported)(struct ralink_port *port);
+	int (*flower)(struct ralink_port *port,
+		      struct flow_cls_offload *cls, bool nft);
+
+	int (*register_indr)(struct ralink_fe_priv *priv);
+	void (*unregister_indr)(struct ralink_fe_priv *priv);
+
+	void (*bridge_refresh)(struct ralink_fe_priv *priv);
+	bool (*port_has_rules)(struct ralink_port *port);
+};
+
+struct ralink_frontend_ops {
+	int 		(*init)(struct ralink_fe_priv *priv);
+	void		(*deinit)(struct ralink_fe_priv *priv);
+	
+	bool		(*rate_supported)(struct ralink_port *port);
+	int 		(*set_rate)(struct ralink_port *port, bool ingress,
+				    u64 rate, u32 burst);
+};
+
+#if IS_ENABLED(CONFIG_RALINK_FE_GMAC)
+extern const struct ralink_frontend_ops ralink_gmac_ops;
+#define RALINK_GMAC_OPS	(&ralink_gmac_ops)
+#else
+#define RALINK_GMAC_OPS	NULL
+#endif
+
+#if IS_ENABLED(CONFIG_RALINK_FE_ESW)
+extern const struct ralink_frontend_ops ralink_esw_ops;
+#define RALINK_ESW_OPS	(&ralink_esw_ops)
+#else
+#define RALINK_ESW_OPS	NULL
+#endif
+
+#if IS_ENABLED(CONFIG_RALINK_FE_GSW)
+extern const struct ralink_frontend_ops ralink_gsw_ops;
+#define RALINK_GSW_OPS	(&ralink_gsw_ops)
+#else
+#define RALINK_GSW_OPS	NULL
+#endif
+
+#if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
+extern const struct ralink_acl_ops ralink_acl_v1_ops;
+#define RALINK_ACL_V1_OPS	(&ralink_acl_v1_ops)
+#else
+#define RALINK_ACL_V1_OPS	NULL
+#endif
+
+#if IS_ENABLED(CONFIG_RALINK_FE_ACL_V2)
+extern const struct ralink_acl_ops ralink_acl_v2_ops;
+#define RALINK_ACL_V2_OPS	(&ralink_acl_v2_ops)
+#else
+#define RALINK_ACL_V2_OPS	NULL
+#endif
 
 struct ralink_fe_soc_data {
 	const char				*name;
 	const struct ralink_fe_reg_map		*reg_map;
-	u32            pdma_bt_size;
+	u32					pdma_bt_size;
 
 	const struct ralink_pdma_sched_regs	*pdma_sched_regs;
 	enum ralink_pdma_sched_type		pdma_sched;
@@ -360,7 +424,7 @@ struct ralink_fe_soc_data {
 	const struct ralink_gdma_regs		*gdma2_regs;
 	const struct ralink_sdm_regs		*sdm_regs;
 
-	int (*init)(struct ralink_fe_priv	*priv);
+	const struct ralink_frontend_ops	*frontend_ops;
 	u8					num_gmacs;
 
 	u8					txqs;
@@ -382,7 +446,7 @@ struct ralink_fe_soc_data {
 	u32					mac_adr_l;
 	u32					mac_adr_h;
 
-	bool					has_acl_v1;
+	const struct				ralink_acl_ops *acl_ops;
 	u32					foe_entries;
 };
 
@@ -477,8 +541,6 @@ struct ralink_port_stats {
 
 extern const struct ethtool_ops ralink_fe_ethtool_ops;
 
-struct ralink_port;
-
 struct ralink_stats_ops {
 	int (*get_sset_count)(struct ralink_port *port);
 	void (*get_strings)(struct ralink_port *port, u8 *data);
@@ -531,8 +593,14 @@ struct ralink_fe_priv {
 	u8				ppe_reason_keepalive;
 	u8				ppe_reason_force_cpu;
 
+	u8				rx_fixed_port;
 	bool				rx4_v2;
 	bool				rx4_sp_direct;
+	struct ralink_port 		*(*rx_steer)(struct ralink_fe_priv *priv,
+						     struct sk_buff *skb);
+	int 				(*tx_prepare)(struct ralink_port *port,
+						struct sk_buff **pskb, u32 *info4);
+
 	u8				*vlan_idx;
 	u16				*vlan_inflight;
 	u8				vlan_next_idx;
@@ -611,5 +679,9 @@ ralink_fe_find_port(struct ralink_fe_priv *priv, const struct net_device *dev)
 struct net_device *
 ralink_fe_alloc_port(struct ralink_fe_priv *priv,
 	struct device_node *np, u32 id, unsigned int num_txqs);
+
+int ralink_fe_setup_tc(struct net_device *dev,
+			enum tc_setup_type type, void *type_data);
+
 
 #endif /* __RALINK_FE_H */

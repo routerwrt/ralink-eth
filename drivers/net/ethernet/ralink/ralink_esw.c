@@ -340,6 +340,104 @@ static const struct phylink_mac_ops ralink_esw_phylink_mac_ops = {
 	.mac_link_up	= ralink_esw_mac_link_up,
 };
 
+static const char ralink_esw_stats_strings[][ETH_GSTRING_LEN] = {
+	"rx_good_pkts",
+	"rx_bad_pkts",
+	"tx_good_pkts",
+	"tx_collisions",
+};
+
+static int ralink_esw_get_sset_count(struct ralink_port *port)
+{
+	struct ralink_esw *esw = port->fe->esw;
+
+	return esw->soc->has_tx_cntr ?
+		ARRAY_SIZE(ralink_esw_stats_strings) : 2;
+}
+
+static void ralink_esw_get_strings(struct ralink_port *port, u8 *data)
+{
+	memcpy(data, ralink_esw_stats_strings,
+	       ralink_esw_get_sset_count(port) * ETH_GSTRING_LEN);
+}
+
+static void ralink_esw_get_stats(struct ralink_port *port, u64 *data)
+{
+	struct ralink_esw *esw = port->fe->esw;
+	struct ralink_esw_port_stats *stats = &esw->stats[port->id];
+
+	mutex_lock(&esw->stats_mutex);
+
+	data[0] = stats->rx_good_pkts;
+	data[1] = stats->rx_bad_pkts;
+
+	if (esw->soc->has_tx_cntr) {
+		data[2] = stats->tx_good_pkts;
+		data[3] = stats->tx_collisions;
+	}
+
+	mutex_unlock(&esw->stats_mutex);
+}
+
+#define RALINK_ESW_STATS_INTERVAL	msecs_to_jiffies(250)
+
+static void ralink_esw_stats_update(struct ralink_esw *esw)
+{
+	struct ralink_esw_port_stats *stats;
+	u32 recycle = 0;
+	u32 val;
+	int port;
+
+	mutex_lock(&esw->stats_mutex);
+
+	for (port = 0; port < RALINK_ESW_CPU_PORT; port++) {
+		if (!(esw->user_port_mask & BIT(port)))
+			continue;
+
+		stats = &esw->stats[port];
+
+		val = ralink_esw_r32(esw, RALINK_ESW_P0PC + port * 4);
+		stats->rx_good_pkts += FIELD_GET(RALINK_ESW_PKT_CNT_GOOD, val);
+		stats->rx_bad_pkts += FIELD_GET(RALINK_ESW_PKT_CNT_BAD, val);
+
+		recycle |= RALINK_ESW_PCRI_GOOD_PKT_REC(port) |
+			   RALINK_ESW_PCRI_BADD_PKT_REC(port);
+
+		if (!esw->soc->has_tx_cntr)
+			continue;
+
+		val = ralink_esw_r32(esw, RALINK_ESW_P0TPC + port * 4);
+		stats->tx_good_pkts += FIELD_GET(RALINK_ESW_PKT_CNT_GOOD, val);
+		stats->tx_collisions += FIELD_GET(RALINK_ESW_PKT_CNT_BAD, val);
+
+		recycle |= RALINK_ESW_PCRI_TXOK_PKT_REC(port) |
+			   RALINK_ESW_PCRI_TCOL_PKT_REC(port);
+	}
+
+	ralink_esw_w32(esw, RALINK_ESW_PCRI, recycle);
+
+	mutex_unlock(&esw->stats_mutex);
+}
+
+static void ralink_esw_stats_work(struct work_struct *work)
+{
+	struct ralink_esw *esw;
+
+	esw = container_of(to_delayed_work(work),
+			   struct ralink_esw, stats_work);
+
+	ralink_esw_stats_update(esw);
+
+	schedule_delayed_work(&esw->stats_work,
+			      RALINK_ESW_STATS_INTERVAL);
+}
+
+static const struct ralink_stats_ops ralink_esw_stats_ops = {
+	.get_sset_count	= ralink_esw_get_sset_count,
+	.get_strings	= ralink_esw_get_strings,
+	.get_stats	= ralink_esw_get_stats,
+};
+
 static inline void ralink_esw_set_field(struct ralink_esw *esw, u32 base,
 					u16 idx, u16 width, u16 per_reg,
 					u32 val)
@@ -653,7 +751,7 @@ static void ralink_esw_setup_standalone(struct ralink_esw *esw)
 }
 
 
-struct ralink_port *
+static struct ralink_port *
 ralink_esw_rx_slow(struct ralink_fe_priv *priv, struct sk_buff *skb)
 {
 	struct vlan_ethhdr *vh = (void *)skb->data;
@@ -675,6 +773,34 @@ ralink_esw_rx_slow(struct ralink_fe_priv *priv, struct sk_buff *skb)
 
 	memmove(skb->data + VLAN_HLEN, skb->data, 2 * ETH_ALEN);
 	skb_pull(skb, VLAN_HLEN);
+
+	return port;
+}
+
+static struct ralink_port *
+ralink_esw_rx_port(struct ralink_fe_priv *priv, struct sk_buff *skb)
+{
+	struct vlan_ethhdr *vh = (void *)skb->data;
+	struct ralink_port *port;
+	u16 tpid = ntohs(vh->h_vlan_proto);
+	u8 sp = tpid & RALINK_ESW_TPID_PORT_MASK;
+
+	if (unlikely((tpid & ~RALINK_ESW_TPID_PORT_MASK) != ETH_P_8021Q))
+		return NULL;
+
+	if (!sp)
+		return ralink_esw_rx_slow(priv, skb);
+
+	port = READ_ONCE(priv->rx_ports[sp]);
+	if (unlikely(!port || !READ_ONCE(port->active)))
+		return NULL;
+
+	memmove(skb->data + VLAN_HLEN, skb->data, 2 * ETH_ALEN);
+	skb_pull(skb, VLAN_HLEN);
+
+	if (IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV))
+		skb->offload_fwd_mark =
+			!!READ_ONCE(priv->esw->bridge_vid[sp]);
 
 	return port;
 }
@@ -744,7 +870,7 @@ static const struct ralink_tx_queue ralink_esw_passthrough_txq[] = {
 };
 
 /* Rates are bytes/sec; choose the finest representable tick. */
-int ralink_esw_set_rate(struct ralink_port *port, bool ingress,
+static int ralink_esw_set_rate(struct ralink_port *port, bool ingress,
 			u64 rate, u32 burst)
 {
 	static const u16 ticks[] = { 512, 128, 32, 8 };
@@ -791,6 +917,15 @@ int ralink_esw_set_rate(struct ralink_port *port, bool ingress,
 	return 0;
 }
 
+static bool ralink_esw_rate_supported(struct ralink_port *port)
+{
+	struct ralink_esw *esw = port->fe->esw;
+	u8 id = port->id;
+
+	return esw && esw->soc->has_rate_limit &&
+	       id < 5 && (esw->user_port_mask & BIT(id));
+}
+
 static int ralink_esw_add_port(struct ralink_fe_priv *priv,
 			       struct device_node *np, u32 id)
 {
@@ -809,6 +944,7 @@ static int ralink_esw_add_port(struct ralink_fe_priv *priv,
 	port = netdev_priv(ndev);
 	port->interface = esw->interface[id];
 	port->sp = id;
+	port->stats_ops = &ralink_esw_stats_ops;
 	port->mac_ops = &ralink_esw_phylink_mac_ops;
 	port->gigabit = phy_interface_mode_is_rgmii(port->interface) ||
 			port->interface == PHY_INTERFACE_MODE_GMII;
@@ -883,6 +1019,7 @@ static int ralink_esw_register_ports(struct ralink_fe_priv *priv)
 		}
 	}
 	of_node_put(ports);
+
 	return ret;
 }
 
@@ -934,7 +1071,7 @@ static struct device_node *ralink_esw_find_node(struct device_node *fe)
 	return np;
 }
 
-int ralink_esw_init(struct ralink_fe_priv *priv)
+static int ralink_esw_init(struct ralink_fe_priv *priv)
 {
 	struct device *dev = priv->dev;
 	struct ralink_esw *esw;
@@ -988,10 +1125,18 @@ int ralink_esw_init(struct ralink_fe_priv *priv)
 
 	priv->esw = esw;
 
-	/* In passthrough the FE receives ordinary 802.1Q frames. */
-	if (esw->passthrough &&
-	    (priv->soc->rx_csum_ctrl_set & GDM_TCI_81XX))
-		ralink_fe_m32(priv, priv->soc->rx_csum_ctrl, GDM_TCI_81XX, 0);
+	if (esw->passthrough) {
+		priv->rx4_sp_direct = false;
+		priv->rx_fixed_port = 5;
+
+		/* In passthrough the FE receives ordinary 802.1Q frames. */
+		if (priv->soc->rx_csum_ctrl_set & GDM_TCI_81XX)
+			ralink_fe_m32(priv, priv->soc->rx_csum_ctrl,
+				      GDM_TCI_81XX, 0);
+	} else {
+		priv->rx_steer = ralink_esw_rx_port;
+		priv->tx_prepare = ralink_esw_tx_prepare;
+	}
 
 	ralink_esw_setup_standalone(esw);
 
@@ -999,9 +1144,37 @@ int ralink_esw_init(struct ralink_fe_priv *priv)
 	if (ret)
 		return ret;
 
-	ret = ralink_esw_switchdev_init(priv);
-	if (ret)
-		return ret;
+	if (IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)) {
+		ret = ralink_esw_switchdev_init(priv);
+		if (ret)
+			return ret;
+	}
+
+	mutex_init(&esw->stats_mutex);
+	INIT_DELAYED_WORK(&esw->stats_work, ralink_esw_stats_work);
+
+	/* Reset hardware packet counters. */
+	ralink_esw_w32(esw, RALINK_ESW_PCRI, 0xffffffff);
+
+	schedule_delayed_work(&esw->stats_work,
+			      RALINK_ESW_STATS_INTERVAL);
 
 	return ralink_esw_register_ports(priv);
 }
+
+static void ralink_esw_deinit(struct ralink_fe_priv *priv)
+{
+	struct ralink_esw *esw = priv->esw;
+
+	cancel_delayed_work_sync(&esw->stats_work);
+
+	if (IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV))
+		ralink_esw_switchdev_quiesce(priv);
+}
+
+const struct ralink_frontend_ops ralink_esw_ops = {
+	.init		= ralink_esw_init,
+	.deinit		= ralink_esw_deinit,
+	.rate_supported	= ralink_esw_rate_supported,
+	.set_rate	= ralink_esw_set_rate,
+};

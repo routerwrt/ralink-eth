@@ -308,12 +308,22 @@ struct ralink_esw_soc_data {
 	bool has_rate_limit;
 };
 
+struct ralink_esw_port_stats {
+	u64 rx_good_pkts;
+	u64 rx_bad_pkts;
+	u64 tx_good_pkts;
+	u64 tx_collisions;
+};
+
 struct ralink_esw {
 	struct device				*dev;
 	struct device_node			*np;
 	void __iomem				*base;
 	const struct ralink_esw_soc_data	*soc;
 	struct mutex				reg_mutex;
+	struct mutex				stats_mutex;
+	struct delayed_work			stats_work;
+	struct ralink_esw_port_stats		stats[RALINK_ESW_CPU_PORT];
 	phy_interface_t				interface[RALINK_ESW_CPU_PORT];
 	u8					user_port_mask;
 	u8					cpu_port;
@@ -334,103 +344,20 @@ void ralink_esw_vlan_write(struct ralink_esw *esw, int slot, u16 vid,
 			   u8 members, u8 untag);
 void ralink_esw_port_pvid_set(struct ralink_esw *esw, int port, u16 vid);
 
-#if IS_ENABLED(CONFIG_RALINK_FE_ESW)
-int ralink_esw_init(struct ralink_fe_priv *priv);
+int ralink_esw_tx_prepare(struct ralink_port *port,
+			  struct sk_buff **pskb, u32 *info4);
 
-int ralink_esw_tx_prepare(struct ralink_port *port, struct sk_buff **pskb,
-			  u32 *info4);
-
-int ralink_esw_set_rate(struct ralink_port *port, bool ingress,
-		        u64 rate, u32 burst);
-
-static inline bool ralink_esw_rate_supported(struct ralink_esw *esw, u8 id)
-{
-	return esw && esw->soc->has_rate_limit &&
-	       id < 5 && (esw->user_port_mask & BIT(id));
-}
-
-struct ralink_port *
-ralink_esw_rx_slow(struct ralink_fe_priv *priv, struct sk_buff *skb);
-
-static inline struct ralink_port *
-ralink_esw_rx_port(struct ralink_fe_priv *priv, struct sk_buff *skb)
-{
-	struct vlan_ethhdr *vh = (void *)skb->data;
-	struct ralink_port *port;
-	u16 tpid = ntohs(vh->h_vlan_proto);
-	u8 sp = tpid & RALINK_ESW_TPID_PORT_MASK;
-
-	if (unlikely((tpid & ~RALINK_ESW_TPID_PORT_MASK) != ETH_P_8021Q))
-		return NULL;
-
-	if (!sp)
-		return ralink_esw_rx_slow(priv, skb);
-
-	port = READ_ONCE(priv->rx_ports[sp]);
-	if (unlikely(!port || !READ_ONCE(port->active)))
-		return NULL;
-
-	memmove(skb->data + VLAN_HLEN, skb->data, 2 * ETH_ALEN);
-	skb_pull(skb, VLAN_HLEN);
-
-#if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
-	skb->offload_fwd_mark = !!READ_ONCE(priv->esw->bridge_vid[sp]);
-#endif
-
-	return port;
-}
-
-#else
-static inline int ralink_esw_init(struct ralink_fe_priv *priv)
-{
-	return -EOPNOTSUPP;
-}
-
-static inline struct ralink_port *
-ralink_esw_rx_port(struct ralink_fe_priv *priv, struct sk_buff *skb)
-{
-	return NULL;
-}
-
-static inline int ralink_esw_tx_prepare(struct ralink_port *port,
-					struct sk_buff **pskb, u32 *info4)
-{
-	return -EOPNOTSUPP;
-}
-
-static inline int ralink_esw_set_rate(struct ralink_port *port, bool ingress,
-				     u64 rate, u32 burst)
-{
-	return -EOPNOTSUPP;
-}
-
-static inline bool ralink_esw_rate_supported(struct ralink_esw *esw, u8 id)
-{
-	return false;
-}
-#endif
-
-#if IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
 int ralink_esw_switchdev_init(struct ralink_fe_priv *priv);
 void ralink_esw_switchdev_quiesce(struct ralink_fe_priv *priv);
+
 int ralink_esw_acl_bridge_vid(struct ralink_fe_priv *priv,
-			     struct net_device *bridge, u16 *vid);
+			    struct net_device *bridge, u16 *vid);
+
 int ralink_esw_fdb_dump(struct sk_buff *skb, struct netlink_callback *cb,
 		       struct net_device *dev, struct net_device *filter_dev,
 		       int *idx);
 
-struct ralink_port * ralink_esw_switchdev_rx(struct ralink_fe_priv *priv,
-		       struct sk_buff *skb, u16 vid);
-
-#else
-static inline int ralink_esw_switchdev_init(struct ralink_fe_priv *priv)
-{
-	return 0;
-}
-
-static inline void ralink_esw_switchdev_quiesce(struct ralink_fe_priv *priv)
-{
-}
-#endif
+struct ralink_port *ralink_esw_switchdev_rx(struct ralink_fe_priv *priv,
+					   struct sk_buff *skb, u16 vid);
 
 #endif /* _RALINK_ESW_H_ */

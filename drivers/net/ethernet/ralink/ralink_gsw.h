@@ -393,57 +393,17 @@ static inline void ralink_gsw_w32(struct ralink_gsw *gsw, u32 reg, u32 val)
 
 void ralink_gsw_rmw(struct ralink_gsw *gsw, u32 reg, u32 mask, u32 set);
 
-#if IS_ENABLED(CONFIG_RALINK_FE_GSW)
 /* Caller holds table_mutex across staging, command and readback. */
 int ralink_gsw_table_cmd_locked(struct ralink_gsw *gsw,
-				 enum RALINK_gsw_table_cmd cmd,
-				 unsigned int index);
-int ralink_gsw_init(struct ralink_fe_priv *priv);
-int ralink_gsw_set_rate(struct ralink_port *port, bool ingress,
-			 u64 rate, u32 burst);
-static inline bool ralink_gsw_rate_supported(struct ralink_gsw *gsw, u8 id)
-{
-	return gsw && id < 5 && (gsw->user_port_mask & BIT(id)) &&
-	       gsw->ports[id].role == RALINK_GSW_PORT_EPHY;
-}
+			       enum RALINK_gsw_table_cmd cmd,
+			       unsigned int index);
+
 void ralink_gsw_ppe_enable(struct ralink_gsw *gsw, bool enable);
-#else
-static inline bool ralink_gsw_rate_supported(struct ralink_gsw *gsw, u8 id)
-{
-	return false;
-}
 
-static inline int ralink_gsw_set_rate(struct ralink_port *port, bool ingress,
-				       u64 rate, u32 burst)
-{
-	return -EOPNOTSUPP;
-}
-
-static inline void ralink_gsw_ppe_enable(struct ralink_gsw *gsw, bool enable)
-{
-}
-
-static inline int ralink_gsw_init(struct ralink_fe_priv *priv)
-{
-	return -ENODEV;
-}
-#endif
-
-#if IS_ENABLED(CONFIG_RALINK_GSW_SWITCHDEV)
 int ralink_gsw_switchdev_init(struct ralink_fe_priv *priv);
 void ralink_gsw_switchdev_quiesce(struct ralink_fe_priv *priv);
 int ralink_gsw_fdb_dump(struct sk_buff *skb, struct netlink_callback *cb,
 			struct net_device *dev, struct net_device *filter_dev,
 			int *idx);
-#else
-static inline void ralink_gsw_switchdev_quiesce(struct ralink_fe_priv *priv)
-{
-}
-
-static inline int ralink_gsw_switchdev_init(struct ralink_fe_priv *priv)
-{
-	return 0;
-}
-#endif
 
 #endif /* _RALINK_GSW_H_ */

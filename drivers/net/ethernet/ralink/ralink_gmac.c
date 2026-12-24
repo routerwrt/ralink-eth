@@ -262,7 +262,7 @@ static int ralink_gmac_add_port(struct ralink_fe_priv *priv,
 	return register_netdev(ndev);
 }
 
-int ralink_gmac_init(struct ralink_fe_priv *priv)
+static int ralink_gmac_init(struct ralink_fe_priv *priv)
 {
 	struct device_node *np;
 	u32 id;
@@ -305,3 +305,7 @@ err_put_node:
 
 	return ret;
 }
+
+const struct ralink_frontend_ops ralink_gmac_ops = {
+	.init = ralink_gmac_init,
+};

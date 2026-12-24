@@ -22,9 +22,6 @@
 
 #include "ralink_fe.h"
 #include "ralink_esw.h"
-#if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
-#include "ralink_acl_v1.h"
-#endif
 
 struct ralink_esw_bridge_port {
 	struct net_device *bridge;
@@ -604,39 +601,11 @@ int ralink_esw_acl_bridge_vid(struct ralink_fe_priv *priv,
 
 static void ralink_esw_acl_refresh(struct ralink_esw_switchdev *swdev)
 {
-#if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
 	struct ralink_fe_priv *priv = swdev->fe;
-	struct ralink_acl_v1_state *acl = priv->acl_v1;
-	struct ralink_acl_v1_node *node;
-	bool changed = false;
+	const struct ralink_acl_ops *acl = priv->soc->acl_ops;
 
-	if (!acl)
-		return;
-	mutex_lock(&acl->lock);
-	list_for_each_entry(node, &acl->rules, list) {
-		u16 vid, flags, next;
-		bool suspended;
-
-		if (!netif_is_bridge_master(node->owner))
-			continue;
-		suspended = ralink_esw_acl_bridge_vid(priv, node->owner, &vid) != 0;
-		if (node->suspended != suspended) {
-			node->suspended = suspended;
-			changed = true;
-		}
-		if (suspended)
-			continue;
-		flags = le16_to_cpu(node->entries[0].payload.l2_other.flags_vid);
-		next = (flags & ~RALINK_ACL_L2_VID) | FIELD_PREP(RALINK_ACL_L2_VID, vid);
-		if (flags != next) {
-			node->entries[0].payload.l2_other.flags_vid = cpu_to_le16(next);
-			changed = true;
-		}
-	}
-	if (changed)
-		ralink_acl_v1_rebuild(priv);
-	mutex_unlock(&acl->lock);
-#endif
+	if (acl && acl->bridge_refresh)
+		acl->bridge_refresh(priv);
 }
 
 /* RTNL serializes bridge state; table_lock also excludes FDB dumps. */
@@ -1028,6 +997,7 @@ static int ralink_esw_netdevice_event(struct notifier_block *nb,
 {
 	struct ralink_esw_switchdev *swdev =
 		container_of(nb, struct ralink_esw_switchdev, netdevice_nb);
+	const struct ralink_acl_ops *acl = swdev->fe->soc->acl_ops;
 	struct netdev_notifier_changeupper_info *info = ptr;
 	struct net_device *ndev;
 	struct ralink_port *port;
@@ -1061,27 +1031,13 @@ static int ralink_esw_netdevice_event(struct notifier_block *nb,
 	    !(swdev->fe->esw->user_port_mask & BIT(port->id)))
 		return NOTIFY_DONE;
 
-#if IS_ENABLED(CONFIG_RALINK_FE_ACL_V1)
 	if (event == NETDEV_PRECHANGEUPPER && info->linking &&
-	    swdev->fe->acl_v1) {
-		struct ralink_acl_v1_state *acl = swdev->fe->acl_v1;
-		struct ralink_acl_v1_node *rule;
-
-		mutex_lock(&acl->lock);
-		list_for_each_entry(rule, &acl->rules, list) {
-			if (rule->owner == port->ndev) {
-				err = -EBUSY;
-				break;
-			}
-		}
-		mutex_unlock(&acl->lock);
-		if (err) {
-			NL_SET_ERR_MSG_MOD(netdev_notifier_info_to_extack(ptr),
-					   "Remove standalone ACL rules before joining bridge");
-			return notifier_from_errno(err);
-		}
+	    acl && acl->port_has_rules &&
+	    acl->port_has_rules(port)) {
+		NL_SET_ERR_MSG_MOD(netdev_notifier_info_to_extack(ptr),
+			"Remove standalone ACL rules before joining bridge");
+		return notifier_from_errno(-EBUSY);
 	}
-#endif
 
 	if (event == NETDEV_CHANGEUPPER && info->linking)
 		err = ralink_esw_bridge_join(swdev, port, info->upper_dev,
