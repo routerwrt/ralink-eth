@@ -841,22 +841,6 @@ ralink_esw_rx_port(struct ralink_fe_priv *priv, struct sk_buff *skb)
 	return port;
 }
 
-#if !IS_ENABLED(CONFIG_RALINK_ESW_SWITCHDEV)
-int ralink_esw_tx_prepare(struct ralink_port *port, struct sk_buff **pskb,
-			  u32 *info4)
-{
-	struct sk_buff *skb = *pskb;
-
-	if (skb_vlan_tag_present(skb)) {
-		*pskb = __vlan_hwaccel_push_inside(skb);
-		if (!*pskb)
-			return -ENOMEM;
-	}
-
-	return 0;
-}
-#endif
-
 /* Fixed CDM slot per physical port; retain PCP mapping. */
 #define ESW_TXQ(p, pn, q, r) { \
 	.info4 = FIELD_PREP_CONST(TX4_DMA_PN_MASK, pn) | \
@@ -1107,6 +1091,23 @@ static struct device_node *ralink_esw_find_node(struct device_node *fe)
 	return np;
 }
 
+static void ralink_esw_cdm_init(struct ralink_fe_priv *priv)
+{
+	int i;
+
+	if (!priv->soc->vlan_id_base)
+		return;
+
+	for (i = 0; i < 2 * RALINK_ESW_CPU_PORT; i++) {
+		u32 reg = priv->soc->vlan_id_base + (i >> 1) * 4;
+		u32 shift = (i & 1) * 16;
+		u32 vid = RALINK_ESW_PORT_VID(i);
+
+		ralink_fe_m32(priv, reg, VLAN_VID_MASK << shift,
+			      vid << shift);
+	}
+}
+
 static int ralink_esw_init(struct ralink_fe_priv *priv)
 {
 	struct device *dev = priv->dev;
@@ -1174,7 +1175,7 @@ static int ralink_esw_init(struct ralink_fe_priv *priv)
 				      GDM_TCI_81XX, 0);
 	} else {
 		priv->rx_steer = ralink_esw_rx_port;
-		priv->tx_prepare = ralink_esw_tx_prepare;
+		ralink_esw_cdm_init(priv);
 	}
 
 	ralink_esw_setup_standalone(esw);

@@ -1460,12 +1460,6 @@ int ralink_esw_tx_prepare(struct ralink_port *port, struct sk_buff **pskb,
 		return -EOPNOTSUPP;
 	}
 
-	if (skb_vlan_tag_present(skb)) {
-		*pskb = __vlan_hwaccel_push_inside(skb);
-		if (!*pskb)
-			return -ENOMEM;
-	}
-
 	return 0;
 }
 

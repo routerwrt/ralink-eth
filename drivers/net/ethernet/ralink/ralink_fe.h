@@ -462,7 +462,6 @@ struct ralink_fe_tx_stats {
 
 struct ralink_fe_tx_buf {
 	struct sk_buff *skb;
-	u16 vid_ref; /* VID + 1, on last desc */
 	u8 map;
 	u8 tx_owner; /* port * 8 + qid */
 };
@@ -602,11 +601,7 @@ struct ralink_fe_priv {
 	int 				(*tx_prepare)(struct ralink_port *port,
 						struct sk_buff **pskb, u32 *info4);
 
-	u8				*vlan_idx;
-	u16				*vlan_inflight;
-	u8				vlan_next_idx;
 	dma_addr_t			tx_tag_dma;
-	spinlock_t			vlan_lock;
 
 	const struct ralink_fe_soc_data	*soc;
 
