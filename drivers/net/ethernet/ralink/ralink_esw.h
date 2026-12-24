@@ -210,14 +210,6 @@
 #define RALINK_ESW_P0TPC			0x0150
 #define RALINK_ESW_PCRI				0x014c
 
-#define   RALINK_ESW_PKT_CNT_GOOD		GENMASK(15, 0)
-#define   RALINK_ESW_PKT_CNT_BAD		GENMASK(31, 16)
-
-#define   RALINK_ESW_PCRI_GOOD_PKT_REC(port)	BIT(port)
-#define   RALINK_ESW_PCRI_BADD_PKT_REC(port)	BIT((port) + 8)
-#define   RALINK_ESW_PCRI_TXOK_PKT_REC(port)	BIT((port) + 16)
-#define   RALINK_ESW_PCRI_TCOL_PKT_REC(port)	BIT((port) + 24)
-
 /* ATU / MAC table search & write */
 #define RALINK_ESW_ATS				0x0024
 #define   RALINK_ESW_ATS_AT_LKUP_IDLE		BIT(2)
@@ -313,6 +305,9 @@ struct ralink_esw_port_stats {
 	u64 rx_bad_pkts;
 	u64 tx_good_pkts;
 	u64 tx_collisions;
+
+	u32 prev_rx;
+	u32 prev_tx;
 };
 
 struct ralink_esw {

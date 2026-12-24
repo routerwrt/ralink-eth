@@ -384,7 +384,6 @@ static void ralink_esw_get_stats(struct ralink_port *port, u64 *data)
 static void ralink_esw_stats_update(struct ralink_esw *esw)
 {
 	struct ralink_esw_port_stats *stats;
-	u32 recycle = 0;
 	u32 val;
 	int port;
 
@@ -397,24 +396,26 @@ static void ralink_esw_stats_update(struct ralink_esw *esw)
 		stats = &esw->stats[port];
 
 		val = ralink_esw_r32(esw, RALINK_ESW_P0PC + port * 4);
-		stats->rx_good_pkts += FIELD_GET(RALINK_ESW_PKT_CNT_GOOD, val);
-		stats->rx_bad_pkts += FIELD_GET(RALINK_ESW_PKT_CNT_BAD, val);
 
-		recycle |= RALINK_ESW_PCRI_GOOD_PKT_REC(port) |
-			   RALINK_ESW_PCRI_BADD_PKT_REC(port);
+		stats->rx_good_pkts +=
+			(u16)((u16)val - (u16)stats->prev_rx);
+		stats->rx_bad_pkts +=
+			(u16)((val >> 16) - (stats->prev_rx >> 16));
+
+		stats->prev_rx = val;
 
 		if (!esw->soc->has_tx_cntr)
 			continue;
 
 		val = ralink_esw_r32(esw, RALINK_ESW_P0TPC + port * 4);
-		stats->tx_good_pkts += FIELD_GET(RALINK_ESW_PKT_CNT_GOOD, val);
-		stats->tx_collisions += FIELD_GET(RALINK_ESW_PKT_CNT_BAD, val);
 
-		recycle |= RALINK_ESW_PCRI_TXOK_PKT_REC(port) |
-			   RALINK_ESW_PCRI_TCOL_PKT_REC(port);
+		stats->tx_good_pkts +=
+			(u16)((u16)val - (u16)stats->prev_tx);
+		stats->tx_collisions +=
+			(u16)((val >> 16) - (stats->prev_tx >> 16));
+
+		stats->prev_tx = val;
 	}
-
-	ralink_esw_w32(esw, RALINK_ESW_PCRI, recycle);
 
 	mutex_unlock(&esw->stats_mutex);
 }
@@ -427,6 +428,26 @@ static void ralink_esw_stats_work(struct work_struct *work)
 			   struct ralink_esw, stats_work);
 
 	ralink_esw_stats_update(esw);
+
+	schedule_delayed_work(&esw->stats_work,
+			      RALINK_ESW_STATS_INTERVAL);
+}
+
+static void ralink_esw_stats_init(struct ralink_esw *esw)
+{
+	int port;
+
+	for (port = 0; port < RALINK_ESW_CPU_PORT; port++) {
+		if (!(esw->user_port_mask & BIT(port)))
+			continue;
+
+		esw->stats[port].prev_rx =
+			ralink_esw_r32(esw, RALINK_ESW_P0PC + port * 4);
+
+		if (esw->soc->has_tx_cntr)
+			esw->stats[port].prev_tx =
+				ralink_esw_r32(esw, RALINK_ESW_P0TPC + port * 4);
+	}
 
 	schedule_delayed_work(&esw->stats_work,
 			      RALINK_ESW_STATS_INTERVAL);
@@ -1096,6 +1117,9 @@ static int ralink_esw_init(struct ralink_fe_priv *priv)
 		return -ENODEV;
 
 	mutex_init(&esw->reg_mutex);
+	mutex_init(&esw->stats_mutex);
+	INIT_DELAYED_WORK(&esw->stats_work, ralink_esw_stats_work);
+
 	ret = of_address_to_resource(esw->np, 0, &res);
 	if (ret)
 		return ret;
@@ -1150,16 +1174,13 @@ static int ralink_esw_init(struct ralink_fe_priv *priv)
 			return ret;
 	}
 
-	mutex_init(&esw->stats_mutex);
-	INIT_DELAYED_WORK(&esw->stats_work, ralink_esw_stats_work);
+	ret = ralink_esw_register_ports(priv);
+	if (ret)
+		return ret;
 
-	/* Reset hardware packet counters. */
-	ralink_esw_w32(esw, RALINK_ESW_PCRI, 0xffffffff);
+	ralink_esw_stats_init(esw);
 
-	schedule_delayed_work(&esw->stats_work,
-			      RALINK_ESW_STATS_INTERVAL);
-
-	return ralink_esw_register_ports(priv);
+	return 0;
 }
 
 static void ralink_esw_deinit(struct ralink_fe_priv *priv)
